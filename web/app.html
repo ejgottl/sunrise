@@ -1,5 +1,8 @@
 <!DOCTYPE html>
 <html lang="en">
+<!-- sunrise is made by Eric Gottlieb: MIT or Apache 2.0, whichever you prefer.
+     It includes other open-source software. To read all the licenses, open this file in a browser and
+     add #licenses to its address. They are inside the file, so this works offline too. -->
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -11,12 +14,15 @@
   #message { position: fixed; inset: 0; display: grid; place-content: center; padding: 2rem;
              font: 1.1rem/1.5 system-ui, sans-serif; color: #14222f; text-align: center; }
   #message[hidden] { display: none; }
+  #licenses { position: fixed; inset: 0; margin: 0; padding: 1rem; overflow: auto; background: #fff; color: #14222f;
+              font: .85rem/1.45 ui-monospace, monospace; white-space: pre-wrap; }
 </style>
 </head>
 <body>
 <canvas id="field" aria-label="Solar balloon launch simulator"></canvas>
 <div id="message" role="status">Loading the simulator…</div>
 <script type="application/octet-stream" id="program">@PROGRAM@</script>
+<script type="application/octet-stream" id="notices">@NOTICES@</script>
 <script type="module">
 @GLUE@
 
@@ -26,11 +32,25 @@ function fail(error) {
   message.hidden = false;
   message.textContent = "The simulator could not start. It needs a recent version of Chrome, Edge, Firefox or Safari with graphics acceleration turned on.";
 }
-try {
-  const packed = Uint8Array.from(atob(document.getElementById("program").textContent), c => c.charCodeAt(0));
+function unpack(id, type) {
+  const packed = Uint8Array.from(atob(document.getElementById(id).textContent), c => c.charCodeAt(0));
   const unpacked = new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"));
-  await __wbg_init({ module_or_path: new Response(unpacked, { headers: { "Content-Type": "application/wasm" } }) });
-  start(document.getElementById("field"), error => error ? fail(error) : (message.hidden = true));
+  return new Response(unpacked, { headers: { "Content-Type": type } });
+}
+const licenses = () => location.hash === "#licenses";
+const showing = licenses();
+addEventListener("hashchange", () => licenses() === showing || location.reload());
+try {
+  if (showing) {
+    const page = document.createElement("pre");
+    page.id = "licenses";
+    page.tabIndex = 0;
+    page.textContent = await unpack("notices", "text/plain").text();
+    document.body.replaceChildren(page);
+  } else {
+    await __wbg_init({ module_or_path: unpack("program", "application/wasm") });
+    start(document.getElementById("field"), error => error ? fail(error) : (message.hidden = true));
+  }
 } catch (error) {
   fail(error);
 }

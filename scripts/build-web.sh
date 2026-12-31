@@ -7,6 +7,7 @@ cargo build --release --locked -p sunrise-app --lib --target wasm32-unknown-unkn
 work=target/web
 mkdir -p "$work"
 wasm-bindgen --target web --no-typescript --out-dir "$work" target/wasm32-unknown-unknown/release/sunrise_app.wasm
+scripts/licenses.py "$work"
 commit=$(git rev-parse --short HEAD 2>/dev/null || echo "not committed")
 python3 - "$work" "$commit" <<'PY'
 import base64, gzip, hashlib, pathlib, re, shutil, sys, tomllib, urllib.parse
@@ -22,8 +23,13 @@ def fill(name, **values):
 
 glue = (work / "sunrise_app.js").read_text()
 assert "</script" not in glue, "the generated script would end the page's script early"
-program = gzip.compress((work / "sunrise_app_bg.wasm").read_bytes(), 9, mtime=0)
-app = fill("app.html", PROGRAM=base64.b64encode(program).decode(), GLUE=glue,
+def pack(data):
+    return base64.b64encode(gzip.compress(data, 9, mtime=0)).decode()
+
+# The simulator is also downloaded on its own, so the notices have to be inside it.
+notices = ["licenses.txt", "licenses-rust.txt"]
+app = fill("app.html", PROGRAM=pack((work / "sunrise_app_bg.wasm").read_bytes()), GLUE=glue,
+           NOTICES=pack(b"\n".join((work / name).read_bytes() for name in notices)),
            ICON=urllib.parse.quote((web / "icon.svg").read_text().strip()))
 
 # The security policy allows only this one inline script, by its digest.
@@ -38,6 +44,8 @@ if dist.exists():
 (dist / "_headers").write_text(fill("_headers", SCRIPT_HASH=f"'sha256-{allowed}'"))
 for name in ["404.html", "site.css", "icon.svg"]:
     shutil.copy(web / name, dist / name)
+for name in notices:
+    shutil.copy(work / name, dist / name)
 shutil.copytree(web / "images", dist / "images")
 size = (dist / "app/index.html").stat().st_size
 assert size < 25 * 1024**2, "Cloudflare refuses files over 25 MiB"

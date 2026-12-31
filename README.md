@@ -30,7 +30,7 @@ cargo run --release -p sunrise-sim --example launch_log -- 1 1000 5.8 2
 |---|---|
 | `crates/sunrise-sim` | The physics, without graphics. Every number that affects a launch is in `src/params.rs`. |
 | `crates/sunrise-app` | The 3D view and controls, for the window and the web. |
-| `web` | The landing page, and the page around the simulator. |
+| `web` | The landing page, the page around the simulator, and license texts that some packages leave out. |
 | `scripts` | Building, checking and publishing. |
 | [NOTES.md](NOTES.md) | How the model works, what is assumed, and open questions. |
 | [PUBLISHING.md](PUBLISHING.md) | How the site gets online. |
@@ -57,10 +57,16 @@ Run every check, and build the site:
 scripts/check-all.sh
 ```
 
-## Credits
+## Who made it
 
-The heating follows [EarthSHAB](https://github.com/tkschuler/EarthSHAB), a model for planning solar balloon flights.
+sunrise is made by [Eric Gottlieb](https://github.com/ejgottl). Anthropic's Claude wrote the code and documentation, under Eric's direction.
+
+The heating follows [EarthSHAB](https://github.com/tkschuler/EarthSHAB), a model for planning solar balloon flights. This product includes software written and developed by Code 5514 of the Naval Research Laboratory (NRL), and the University of Arizona. They do not endorse sunrise. ([EarthSHAB's license](web/licenses/EarthSHAB.txt))
+
+The cloth is solved with the small-step method of Macklin and others (2019). The window and controls use [egui](https://github.com/emilk/egui).
 
 ## License
 
-[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), whichever you prefer.
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), whichever you prefer. Anything you contribute is licensed the same way, unless you say otherwise.
+
+The packages inside the web simulator have [their own licenses](https://sunrise.lumarestic.com/licenses.txt), which all fit these. The build checks that. If you share a built copy of the desktop program, include the notices of its packages too.

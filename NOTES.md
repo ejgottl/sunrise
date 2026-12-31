@@ -86,6 +86,9 @@ Accepted by Eric on 2026-12-31:
 Skipped: `bevy` (large for one scene), `trunk` (a short build script does it), a
 physics engine (the cloth and air model are custom anyway).
 
+`scripts/licenses.py` checks every package's license and gathers the notices. `cargo-deny` is
+the usual tool for the check, but the script was needed for the notices anyway.
+
 Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
 
 ## Ideas for later

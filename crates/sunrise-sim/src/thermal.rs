@@ -2,7 +2,8 @@
 //!
 //! Two temperatures: one for the film, one for the well-mixed air inside. The formulas follow
 //! EarthSHAB, a published solar balloon model (<https://github.com/tkschuler/EarthSHAB>,
-//! `sphere_balloon.py`), except where a comment says otherwise.
+//! `sphere_balloon.py`), except where a comment says otherwise. They are written anew in Rust. Its
+//! license is in `web/licenses/EarthSHAB.txt`, and has to stay with sunrise.
 //!
 //! Left out: sunlight passing through the film, the balloon's own shadow on the grass below it (so
 //! the light from the grass is slightly overestimated), extra scattered light from clouds, and

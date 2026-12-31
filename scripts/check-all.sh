@@ -35,7 +35,7 @@ failed=0
 for part in "${parts[@]}"; do
     if wait "${jobs[$part]}"; then
         echo "ok    $part"
-        grep -E '^(test result: .* [1-9][0-9]* passed|dist/ is ready)' "$logs/$part"
+        grep -E '^(test result: .* [1-9][0-9]* passed|dist/ is ready|[0-9]+ packages have)' "$logs/$part"
     else
         failed=1
         echo "FAIL  $part"
