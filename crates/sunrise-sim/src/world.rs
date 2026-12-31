@@ -401,7 +401,7 @@ impl World {
                 gas_k: k,
             }
             .flows(&self.params, self.envelope.film_area_m2, surroundings);
-            if f.sun_to_film > f.film_to_outside_air + f.film_to_sky_and_ground {
+            if f.light_to_film() > f.film_to_outside_air + f.film_to_sky_and_ground {
                 lo = middle
             } else {
                 hi = middle
@@ -637,6 +637,7 @@ impl World {
         Surroundings {
             sunlight_w_m2: controls.sunlight_w_m2,
             sunlit_area_m2: self.sunlit_area_m2,
+            fullness: self.volume_m3 / self.envelope.full_volume_m3,
             air_speed_m_s: (wind_at(controls, centre.z) - velocity).length(),
         }
     }
@@ -1221,7 +1222,7 @@ mod tests {
             world.surroundings(&sunny),
         );
         let out = f.film_to_outside_air + f.film_to_sky_and_ground;
-        assert!((f.sun_to_film / out - 1.0).abs() < 1e-6, "{f:?}");
+        assert!((f.light_to_film() / out - 1.0).abs() < 1e-6, "{f:?}");
     }
 
     #[test]

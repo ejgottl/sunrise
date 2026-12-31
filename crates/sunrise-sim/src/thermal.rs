@@ -4,8 +4,9 @@
 //! EarthSHAB, a published solar balloon model (<https://github.com/tkschuler/EarthSHAB>,
 //! `sphere_balloon.py`), except where a comment says otherwise.
 //!
-//! Left out: sunlight scattered by the sky or reflected by the grass (so heating is slightly
-//! underestimated), sunlight passing through the film, and humidity.
+//! Left out: sunlight passing through the film, the balloon's own shadow on the grass below it (so
+//! the light from the grass is slightly overestimated), extra scattered light from clouds, and
+//! humidity.
 
 use crate::params::Params;
 
@@ -13,6 +14,9 @@ pub const GRAVITY_M_S2: f64 = 9.80665;
 pub const R_AIR_J_KG_K: f64 = 287.05;
 pub const CP_AIR_J_KG_K: f64 = 1005.0;
 pub const STEFAN_BOLTZMANN_W_M2_K4: f64 = 5.670_374e-8;
+
+/// Sunlight above the atmosphere, averaged over the year.
+const SOLAR_CONSTANT_W_M2: f64 = 1361.0;
 
 /// Ideal gas law.
 pub fn air_density(temperature_k: f64, pressure_pa: f64) -> f64 {
@@ -36,6 +40,18 @@ pub fn prandtl(t_k: f64) -> f64 {
 /// Effective temperature of a clear sky (Swinbank 1963), in kelvin.
 pub fn sky_temperature(air_k: f64) -> f64 {
     0.0552 * air_k.powf(1.5)
+}
+
+/// Light scattered down by a clear sky onto level ground, given the direct sunlight that is left
+/// (`radiation.py`, `get_diffuse_SI`). Hazier air lets less through and scatters more.
+pub fn sky_light(direct_w_m2: f64, sun_elevation_rad: f64) -> f64 {
+    let passed = (direct_w_m2 / SOLAR_CONSTANT_W_M2).min(1.0);
+    0.5 * SOLAR_CONSTANT_W_M2 * sun_elevation_rad.sin() * (1.0 - passed) / (1.0 - 1.4 * passed.ln())
+}
+
+/// Direct sunlight reflected up by level grass (`radiation.py`, `get_reflected_SI`).
+pub fn grass_light(direct_w_m2: f64, sun_elevation_rad: f64, reflectivity: f64) -> f64 {
+    reflectivity * direct_w_m2 * sun_elevation_rad.sin()
 }
 
 /// Heat transfer coefficient outside the balloon, W/(m2 K).
@@ -79,6 +95,8 @@ pub struct Surroundings {
     pub sunlight_w_m2: f64,
     /// Area of the balloon's shadow on a plane facing the sun.
     pub sunlit_area_m2: f64,
+    /// Volume as a fraction of the full balloon's. An empty one lies on the grass and hides it.
+    pub fullness: f64,
     /// Speed of the air relative to the balloon.
     pub air_speed_m_s: f64,
 }
@@ -87,9 +105,18 @@ pub struct Surroundings {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Flows {
     pub sun_to_film: f64,
+    pub sky_light_to_film: f64,
+    pub grass_light_to_film: f64,
     pub film_to_outside_air: f64,
     pub film_to_sky_and_ground: f64,
     pub film_to_gas: f64,
+}
+
+impl Flows {
+    /// All the light that turns into heat in the film.
+    pub fn light_to_film(&self) -> f64 {
+        self.sun_to_film + self.sky_light_to_film + self.grass_light_to_film
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -111,8 +138,14 @@ impl Heat {
         // Half of the surroundings is sky and half is grass, taken to be at air temperature.
         let surroundings_t4 =
             0.5 * sky_temperature(p.air_temperature_k).powi(4) + 0.5 * p.air_temperature_k.powi(4);
+        // Likewise for light: averaged over the balloon, the film faces half sky and half grass.
+        let half_absorbs_m2 = 0.5 * p.film_solar_absorptivity * film_area_m2;
+        let sky = sky_light(s.sunlight_w_m2, p.sun_elevation_rad);
+        let grass = grass_light(s.sunlight_w_m2, p.sun_elevation_rad, p.grass_reflectivity);
         Flows {
             sun_to_film: p.film_solar_absorptivity * s.sunlight_w_m2 * s.sunlit_area_m2,
+            sky_light_to_film: half_absorbs_m2 * sky,
+            grass_light_to_film: half_absorbs_m2 * grass * s.fullness.clamp(0.0, 1.0),
             film_to_outside_air: h_out * film_area_m2 * (self.film_k - p.air_temperature_k),
             film_to_sky_and_ground: p.film_ir_emissivity
                 * STEFAN_BOLTZMANN_W_M2_K4
@@ -135,7 +168,10 @@ impl Heat {
         let f = self.flows(p, film_area_m2, s);
         let film_j_k = p.film_mass_kg_m2 * film_area_m2 * p.film_heat_capacity_j_kg_k;
         self.film_k += dt_s
-            * (f.sun_to_film - f.film_to_outside_air - f.film_to_sky_and_ground - f.film_to_gas)
+            * (f.light_to_film()
+                - f.film_to_outside_air
+                - f.film_to_sky_and_ground
+                - f.film_to_gas)
             / film_j_k;
         self.gas_k += dt_s * f.film_to_gas / (gas_mass_kg * CP_AIR_J_KG_K);
         assert!(
@@ -169,6 +205,7 @@ mod tests {
         let s = Surroundings {
             sunlight_w_m2,
             sunlit_area_m2: area_m2 / 4.0,
+            fullness: 1.0,
             air_speed_m_s,
         };
         let mut flows = Flows::default();
@@ -188,10 +225,23 @@ mod tests {
     }
 
     #[test]
+    fn sky_and_grass_light_match_earthshab() {
+        // EarthSHAB itself, 7 March, sun 45 degrees up, sea level: 877.3 W/m2 direct,
+        // 108.4 W/m2 from the sky and 124.1 W/m2 from the ground.
+        let up = 45f64.to_radians();
+        // It varies the sunlight above the atmosphere through the year, by 1 % on that day.
+        assert!((sky_light(877.3, up) / 108.4 - 1.0).abs() < 0.03);
+        assert!((grass_light(877.3, up, 0.2) / 124.1 - 1.0).abs() < 1e-3);
+        assert_eq!(sky_light(0.0, up), 0.0);
+        assert_eq!(sky_light(SOLAR_CONSTANT_W_M2, up), 0.0);
+        assert!((0..=1400).all(|w| sky_light(f64::from(w), up) >= 0.0));
+    }
+
+    #[test]
     fn energy_balances_when_settled() {
         let (heat, f) = settle(900.0, 0.5);
         let out = f.film_to_outside_air + f.film_to_sky_and_ground;
-        assert!((f.sun_to_film / out - 1.0).abs() < 1e-3, "{f:?}");
+        assert!((f.light_to_film() / out - 1.0).abs() < 1e-3, "{f:?}");
         assert!((heat.film_k - heat.gas_k).abs() < 0.5, "{heat:?}");
     }
 

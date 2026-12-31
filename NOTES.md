@@ -56,7 +56,9 @@ to be 1.6 m tall, so everything here could be 15 % off:
 | Climb over the first few seconds | 1.0 to 1.25 m/s |
 | Sun above the horizon | 27° |
 
-The simulator climbs at about 1 m/s.
+The simulated balloon gets going more slowly: about 0.4 m/s after 15 s, 1 m/s after a
+minute, and 1.3 m/s at 80 m. The real one was probably let go with more spare lift than
+the 5 % assumed here.
 
 ## Decisions
 
@@ -95,7 +97,8 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
 - Lower air pressure for high places. Air at 1,600 m is about 17 % thinner, which
   means 17 % less lift.
 - Match the sun's height to the date and place of a launch.
-- Compare launches with EarthSHAB, using the same settings in both.
+- More light from the sky under clouds, which scatter more than clear air does.
+- More drag while climbing, as in EarthSHAB, if more flight recordings support it.
 
 ## How the first version works
 
@@ -114,12 +117,16 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
 - Heat formulas come from EarthSHAB, the solar balloon model Eric's friend uses
   (<https://github.com/tkschuler/EarthSHAB>). One difference: cooling by wind
   uses Whitaker's sphere formula, well past the wind speeds it was published for.
+- The sunlight control sets the direct sun. Light scattered by a clear sky and reflected
+  by the grass follows from it, with EarthSHAB's formulas, and heats the film about half
+  as much again. An empty balloon lying on the grass gets no light from below.
 - The 175 kg or so of air in and around the balloon is what makes it move slowly.
   It is included as inertia.
 - Wind is steady and slower near the ground.
 
 Left out: turbulence, warm and cold air passing each other in a tilted mouth, cooler
-air collecting at the bottom, sunlight from the sky and grass, humidity, film touching
+air collecting at the bottom, extra scattered light under clouds, the balloon's shadow on
+the grass below it, humidity, film touching
 itself, and changes with altitude. The launch ends at 80 m.
 
 ## Accuracy
@@ -132,8 +139,44 @@ most 6.5 % once the balloon stood on its own. While it is being filled, the swin
 tugs harder for moments: up to 9 % at the starting settings, 19 % for the full-size ones in
 strong wind, and 33 % for the smallest. That affects how it looks, not when it lifts off.
 
-The balloon's climb is close to the one in the video. The time until lift-off has
-not been compared with a real launch, or with EarthSHAB itself.
+The balloon picks up speed more slowly than the one in the video, see above. The time
+until lift-off has not been compared with a real launch.
+
+## Compared with EarthSHAB
+
+Done on 2026-12-31 with EarthSHAB's own code, commit `d3f32b3`, without its winds and
+maps. Both had a 5.8 m balloon, 2 kg of envelope, 2.03 kg below it, 15 °C at sea level, no
+wind, and the sun 45° up giving 877 W/m² of direct light (EarthSHAB's own value).
+
+| | EarthSHAB | sunrise |
+|---|---|---|
+| Lift-off, each from its own start | 2:43, from full and cold | 5:12, including 3:40 of filling |
+| Lift-off, both from the end of filling | 0:37 | 1:26 |
+| Air warmer than outside when lift equals weight | 9.6 °C | 10.1 °C |
+| Speed 80 m up | 0.80 m/s | 1.32 m/s |
+
+Where the 0:49 between 0:37 and 1:26 comes from, changing one thing after another:
+
+| Difference | Adds |
+|---|---|
+| Heat passes from film to air 15 % faster in EarthSHAB, and small differences in infrared | 0:04 |
+| sunrise's balloon is open and soft: it draws in cold air, is only 97 % full, and casts a smaller shadow | 0:29 |
+| sunrise waits for 5 % spare lift | 0:16 |
+
+With those switched off, the two agree. The first comparison found that sunrise left out
+light from the sky (108 W/m²) and the ground (124 W/m²). That had made it lift off at 9:03.
+sunrise now has both.
+
+- **Drag.** EarthSHAB multiplies drag by 4.5 while climbing (`Upsilon`). sunrise does not. In
+  EarthSHAB's bundled SHAB14-V recording the balloon climbs at 1.5 to 1.8 m/s from 1.6 to
+  6 km. With 4.5, EarthSHAB gives 1.0 to 1.85 m/s, and without it 1.8 to 3.8 m/s. One flight,
+  and 4.5 may have been chosen to fit flights like it.
+- **Film to air.** `get_q_int` in EarthSHAB multiplies by density squared and also divides by
+  kinematic viscosity squared, which already contains density. The units do not work out. At
+  sea level it adds about 15 %, but 18 km up it leaves only about a quarter of the heat flow.
+  Possibly a mistake there. sunrise counts density once.
+- **Wind on the ground.** EarthSHAB has none. In sunrise, raising it from 1 to 5 m/s
+  delays lift-off by 40 s at the starting settings.
 
 ## Assumed values
 
@@ -146,12 +189,13 @@ All in `Params::assumed_launch()` in `crates/sunrise-sim/src/params.rs`.
 | Film | 15.1 g/m² | The builder's 2 kg without the hoop, spread evenly |
 | Cord down to the box | 6 m | The video |
 | Absorbs sunlight | 93 % | EarthSHAB |
+| Grass reflects | 20 % of sunlight | EarthSHAB |
 | Hoop | 1 m across, 0.4 kg | Guess: a common hula hoop. Both scale with the balloon |
 | Filled by hand to | 90 % | Guess |
 | Air outside | 15 °C, at sea level | Guess |
 | Sun | 45° high, south-southeast | Guess |
 
-With these, 1000 W/m² of sun and a 1 m/s wind, it lifts off after almost eight
+With these, 1000 W/m² of sun and a 1 m/s wind, it lifts off after almost five
 minutes, with the air inside 11 °C warmer than outside.
 
 ## Open questions
@@ -159,4 +203,5 @@ minutes, with the air inside 11 °C warmer than outside.
 - How wide is the hoop, and what does it weigh?
 - How is it filled outdoors, and how full is it at lift-off?
 - How long does it take from filling to lift-off, and in what weather?
-- Is it held down until release, or does it lift off on its own?
+- Is it held down until release, or does it lift off on its own? If held, how hard does it
+  pull when it is let go?

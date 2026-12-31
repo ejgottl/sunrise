@@ -37,6 +37,8 @@ pub struct Params {
     pub sun_azimuth_rad: f64,
     /// The payload is let go once spare lift exceeds this fraction of the total weight.
     pub release_margin: f64,
+    /// Fraction of the sunlight falling on the grass that it reflects.
+    pub grass_reflectivity: f64,
     /// Sustained friction between the grass and film or box.
     pub grass_friction: f64,
     /// Numerical: motion steps per 1/60 s. More is more accurate and slower.
@@ -50,7 +52,8 @@ pub struct Controls {
     pub wind_speed_m_s: f64,
     /// Direction the wind blows *towards*, counter-clockwise from +X (east).
     pub wind_heading_rad: f64,
-    /// Sunlight on a surface that faces the sun.
+    /// Direct sunlight on a surface that faces the sun. Light from the sky and the grass follows from
+    /// it.
     pub sunlight_w_m2: f64,
     /// Let go automatically when there is enough lift. Otherwise wait for `World::release`.
     pub auto_release: bool,
@@ -94,6 +97,7 @@ impl Params {
             sun_elevation_rad: 45f64.to_radians(),
             sun_azimuth_rad: (-60f64).to_radians(), // south-southeast, a mid-morning launch
             release_margin: 0.05,
+            grass_reflectivity: 0.2, // EarthSHAB
             grass_friction: 0.6,
             substeps: 20, // with 10, film stretches by 19 % in a 4 m/s wind
         }
@@ -145,6 +149,7 @@ impl Params {
         );
         check("release_margin", self.release_margin, 0.0, 1.0);
         check("substeps", self.substeps as f64, 5.0, 200.0);
+        check("grass_reflectivity", self.grass_reflectivity, 0.0, 1.0);
         check("grass_friction", self.grass_friction, 0.0, 2.0);
     }
 }
