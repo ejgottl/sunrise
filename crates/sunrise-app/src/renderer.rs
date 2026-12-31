@@ -14,7 +14,7 @@ const PICTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SAMPLES: u32 = 4;
 const SHADOW_SIZE: u32 = 2048;
-const GLOBAL_FLOATS: usize = 3 * 16 + 4 * 4;
+const GLOBAL_FLOATS: usize = 3 * 16 + 5 * 4;
 const BLADES: u32 = if cfg!(target_arch = "wasm32") {
     90_000
 } else {
@@ -37,6 +37,12 @@ pub struct View {
     /// Centre and radius of what casts shadows, relative to the scene origin.
     pub shadow_centre: Vec3,
     pub shadow_radius: f32,
+    /// Fraction of light that passes through one layer of film.
+    pub film_passes: f32,
+    /// Where no grass shows: the middle of the tarp relative to the scene origin, and the vector
+    /// from there to the middle of one side.
+    pub tarp_centre: Vec3,
+    pub tarp_half: Vec3,
 }
 
 pub struct Renderer {
@@ -48,6 +54,8 @@ pub struct Renderer {
     ground: wgpu::RenderPipeline,
     blades: wgpu::RenderPipeline,
     solid: wgpu::RenderPipeline,
+    /// The far and the near side of the see-through film.
+    film: [wgpu::RenderPipeline; 2],
     shadow: wgpu::RenderPipeline,
     copy: wgpu::RenderPipeline,
     copy_layout: wgpu::BindGroupLayout,
@@ -55,6 +63,8 @@ pub struct Renderer {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_count: u32,
+    /// Which of the indices are film.
+    film_indices: std::ops::Range<u32>,
     picture: Option<Picture>,
 }
 
@@ -235,6 +245,8 @@ impl Renderer {
             /// Whether to write depth and how to compare it, or `None` without a depth buffer.
             depth: Option<(bool, wgpu::CompareFunction)>,
             samples: u32,
+            /// Draw only the side facing away from this, and let what is behind shine through.
+            see_through: Option<wgpu::Face>,
         }
         let pipeline = |k: Kind<'_>| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -245,7 +257,7 @@ impl Renderer {
             let targets = k.fragment.map(|(_, format)| {
                 [Some(wgpu::ColorTargetState {
                     format,
-                    blend: None,
+                    blend: k.see_through.map(|_| wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })]
             });
@@ -269,6 +281,7 @@ impl Renderer {
                     }),
                 primitive: wgpu::PrimitiveState {
                     topology: k.topology,
+                    cull_mode: k.see_through,
                     ..Default::default()
                 },
                 depth_stencil: k.depth.map(|(write, compare)| wgpu::DepthStencilState {
@@ -297,6 +310,21 @@ impl Renderer {
                 topology,
                 depth: Some(depth),
                 samples: SAMPLES,
+                see_through: None,
+            })
+        };
+        // Film does not hide film, so it writes no depth.
+        let film = |hidden| {
+            pipeline(Kind {
+                label: "film",
+                groups: &[Some(&globals_layout), Some(&shadow_layout)],
+                vertex: "vs_solid",
+                fragment: Some(("fs_film", PICTURE_FORMAT)),
+                solid: true,
+                topology: Topology::TriangleList,
+                depth: Some((false, Compare::Less)),
+                samples: SAMPLES,
+                see_through: Some(hidden),
             })
         };
         let list = Topology::TriangleList;
@@ -333,6 +361,7 @@ impl Renderer {
                 list,
                 (true, Compare::Less),
             ),
+            film: [film(wgpu::Face::Front), film(wgpu::Face::Back)],
             shadow: pipeline(Kind {
                 label: "shadow",
                 groups: &[Some(&globals_layout)],
@@ -342,6 +371,7 @@ impl Renderer {
                 topology: list,
                 depth: Some((true, Compare::Less)),
                 samples: 1,
+                see_through: None,
             }),
             copy: pipeline(Kind {
                 label: "copy",
@@ -352,6 +382,7 @@ impl Renderer {
                 topology: list,
                 depth: None,
                 samples: 1,
+                see_through: None,
             }),
             copy_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,
@@ -361,6 +392,7 @@ impl Renderer {
             vertices: buffer(device, "vertices", 1 << 18, wgpu::BufferUsages::VERTEX),
             indices: buffer(device, "indices", 1 << 17, wgpu::BufferUsages::INDEX),
             index_count: 0,
+            film_indices: 0..0,
             picture: None,
             globals,
             globals_group,
@@ -441,6 +473,7 @@ impl Renderer {
             queue.write_buffer(gpu, 0, bytes);
         }
         self.index_count = shapes.indices.len() as u32;
+        self.film_indices = shapes.film.clone();
     }
 
     /// Draws the scene into the picture.
@@ -478,7 +511,7 @@ impl Renderer {
         g.extend(view_proj.to_cols_array());
         g.extend(view_proj.inverse().to_cols_array());
         g.extend(sun_view_proj.to_cols_array());
-        g.extend(view.eye.extend(0.0).to_array());
+        g.extend(view.eye.extend(view.film_passes).to_array());
         g.extend(view.towards_sun.extend(view.brightness).to_array());
         g.extend([
             view.wind.x,
@@ -488,6 +521,8 @@ impl Renderer {
         ]);
         let o = shapes.origin;
         g.extend([o.x as f32, o.y as f32, 0.0, (-o.z - GRASS_DEPTH_M) as f32]);
+        let (tarp, half) = (view.tarp_centre, view.tarp_half);
+        g.extend([tarp.x, tarp.y, half.x, half.y]);
         assert_eq!(g.len(), GLOBAL_FLOATS);
         queue.write_buffer(
             &self.globals,
@@ -513,7 +548,7 @@ impl Renderer {
             });
             pass.set_pipeline(&self.shadow);
             pass.set_bind_group(0, &self.globals_group, &[]);
-            self.draw_solid(&mut pass);
+            self.draw_shapes(&mut pass, 0..self.index_count);
         }
         let picture = self.picture.as_ref().expect("made above");
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -535,17 +570,22 @@ impl Renderer {
         pass.set_pipeline(&self.sky);
         pass.draw(0..3, 0..1);
         pass.set_pipeline(&self.solid);
-        self.draw_solid(&mut pass);
+        self.draw_shapes(&mut pass, 0..self.film_indices.start);
+        self.draw_shapes(&mut pass, self.film_indices.end..self.index_count);
         pass.set_pipeline(&self.blades);
         pass.draw(0..5, 0..BLADES);
         pass.set_pipeline(&self.ground);
         pass.draw(0..6, 0..1);
+        for side in &self.film {
+            pass.set_pipeline(side);
+            self.draw_shapes(&mut pass, self.film_indices.clone());
+        }
     }
 
-    fn draw_solid(&self, pass: &mut wgpu::RenderPass<'_>) {
+    fn draw_shapes(&self, pass: &mut wgpu::RenderPass<'_>, indices: std::ops::Range<u32>) {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.index_count, 0, 0..1);
+        pass.draw_indexed(indices, 0, 0..1);
     }
 
     /// Copies the last drawn picture into the current viewport.

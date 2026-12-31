@@ -14,6 +14,9 @@ import base64, gzip, hashlib, pathlib, re, shutil, sys, tomllib, urllib.parse
 work, web, dist = pathlib.Path(sys.argv[1]), pathlib.Path("web"), pathlib.Path("dist")
 package = tomllib.loads(pathlib.Path("Cargo.toml").read_text())["workspace"]["package"]
 
+version = package["version"]
+assert f"Version {version}\n" in pathlib.Path("README.md").read_text(), f"README.md does not say Version {version}"
+
 def fill(name, **values):
     text = (web / name).read_text()
     for key, value in values.items():
@@ -40,7 +43,7 @@ if dist.exists():
     shutil.rmtree(dist)
 (dist / "app").mkdir(parents=True)
 (dist / "app/index.html").write_text(app)
-(dist / "index.html").write_text(fill("index.html", SITE_URL=package["homepage"], VERSION=f"{package['version']} ({sys.argv[2]})"))
+(dist / "index.html").write_text(fill("index.html", SITE_URL=package["homepage"], VERSION=f"{version} ({sys.argv[2]})"))
 (dist / "_headers").write_text(fill("_headers", SCRIPT_HASH=f"'sha256-{allowed}'"))
 for name in ["404.html", "site.css", "icon.svg"]:
     shutil.copy(web / name, dist / name)

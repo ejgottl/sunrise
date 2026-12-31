@@ -52,19 +52,24 @@ const NATURAL_FILL: f64 = 0.955;
 pub const FINISH_HEIGHT_M: f64 = 80.0;
 /// How long there must be enough lift before the box is let go.
 const RELEASE_DELAY_S: f64 = 2.0;
-const HANDS_HEIGHT_M: f64 = 0.95;
+/// Lowest height of the hoop's middle while it is held up to the fan.
+const HANDS_HEIGHT_M: f64 = 0.7;
+/// Gap left between a held hoop and the ground.
+const HELD_CLEAR_M: f64 = 0.1;
 /// Height of the hoop's middle once it has been set down.
 const SET_DOWN_HEIGHT_M: f64 = 0.03;
+/// Filling is over when the pressure inside reaches this part of what the fan and wind can give.
+const STALLED: f64 = 0.95;
 /// Time for the hands to pick the hoop up off the grass.
 const PICK_UP_S: f64 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
-    /// Scooping air in through the open mouth.
+    /// Blowing air in through the open mouth with a fan. Any wind helps.
     Filling,
     /// Setting the hoop down on the grass, so the balloon stands over it.
     Standing,
-    /// Warming in the sun with the box held down.
+    /// Warming in the sun, pulling on the line to the box.
     Heating,
     /// Box let go.
     Released,
@@ -126,7 +131,6 @@ pub struct World {
     phase_time_s: f64,
     time_s: f64,
     ready_time_s: f64,
-    scoops_s: f64,
     gas_kg: f64,
     heat: Heat,
     flows: Flows,
@@ -134,7 +138,7 @@ pub struct World {
     frames: u64,
     volume_m3: f64,
     overpressure_pa: f64,
-    /// Pressure of the wind blowing into the mouth.
+    /// Pressure of the wind and the fan blowing into the mouth.
     ram_pa: f64,
     air_in_kg: f64,
     air_out_kg: f64,
@@ -264,7 +268,6 @@ impl World {
             phase_time_s: 0.0,
             time_s: 0.0,
             ready_time_s: 0.0,
-            scoops_s: 0.0,
             gas_kg,
             heat,
             flows: Flows::default(),
@@ -349,10 +352,7 @@ impl World {
 
     fn weight_kg(&self) -> f64 {
         let p = &self.params;
-        p.film_mass_kg_m2 * self.envelope.film_area_m2
-            + p.hoop_mass_kg()
-            + p.tether_mass_kg
-            + p.payload_mass_kg
+        self.envelope.film_kg + p.hoop_mass_kg() + p.tether_mass_kg + p.payload_mass_kg
     }
 
     fn lift_kg(&self) -> f64 {
@@ -363,9 +363,11 @@ impl World {
     /// `None` if no temperature is enough.
     pub fn warmth_needed(params: &Params) -> Option<f64> {
         let envelope = Envelope::new(params);
-        let film_kg = params.film_mass_kg_m2 * envelope.film_area_m2;
-        let total_kg = (1.0 + params.release_margin)
-            * (film_kg + params.hoop_mass_kg() + params.tether_mass_kg + params.payload_mass_kg);
+        let total_kg = envelope.film_kg
+            + params.hoop_mass_kg()
+            + params.tether_mass_kg
+            + params.payload_mass_kg
+            + params.release_spare_kg;
         let outside = air_density(params.air_temperature_k, params.air_pressure_pa);
         // Whatever was put in cold, the open balloon draws in air until it has its natural shape.
         let lift = |extra_k: f64| {
@@ -441,13 +443,14 @@ impl World {
         let carried_air = (self.gas_kg
             + ADDED_MASS_SPHERE * self.outside_density() * self.volume_m3)
             / self.envelope.film_area_m2;
-        let per_m2 = p.film_mass_kg_m2 + carried_air.max(CLINGING_AIR_M * self.outside_density());
-        for (w, area) in self
+        let air_kg_m2 = carried_air.max(CLINGING_AIR_M * self.outside_density());
+        for ((w, area), kg) in self
             .inv_inertia
             .iter_mut()
             .zip(&self.envelope.film_area_per_point_m2)
+            .zip(&self.envelope.film_kg_per_point)
         {
-            *w = 1.0 / (per_m2 * area);
+            *w = 1.0 / (kg + air_kg_m2 * area);
         }
         for w in &mut self.inv_inertia[mouth_points()] {
             *w = 1.0 / (1.0 / *w + p.hoop_mass_kg() / SEGMENTS as f64);
@@ -464,41 +467,24 @@ impl World {
         }
     }
 
-    /// Position within a scoop: 0 to 1 while sweeping towards the wind, then back to 0.
-    fn stroke(&self, scoops_s: f64) -> f64 {
-        let t = (scoops_s / self.params.scoop_period_s).fract();
-        smooth(if t < 0.5 { 2.0 * t } else { 2.0 - 2.0 * t })
-    }
-
     /// Where the hands hold point `k` of the mouth.
     fn hand_target(&self, k: usize) -> DVec3 {
         let p = &self.params;
         let angle = std::f64::consts::TAU * k as f64 / SEGMENTS as f64;
         let side = self.upwind_at_start.cross(DVec3::Z);
-        let stroke = self.stroke(self.scoops_s);
-        let sweeping_back = (self.scoops_s / p.scoop_period_s).fract() >= 0.5;
+        let held_height = HANDS_HEIGHT_M.max(p.hoop_radius_m() + HELD_CLEAR_M);
         // Upright at 0. At a quarter turn the hoop faces the grass.
-        let (tip, stroke, height) = match self.phase {
-            // The hoop tips over while swinging back. That folds the film below it, so the air
-            // stays in.
-            Phase::Filling => {
-                let tip = if sweeping_back {
-                    1.4 * (std::f64::consts::PI * stroke).sin()
-                } else {
-                    0.0
-                };
-                (tip, stroke, HANDS_HEIGHT_M)
-            }
+        let (tip, height) = match self.phase {
+            Phase::Filling => (0.0, held_height),
             _ => {
                 let t = smooth(self.phase_time_s / p.standing_time_s);
                 (
                     std::f64::consts::FRAC_PI_2 * t,
-                    0.0,
-                    HANDS_HEIGHT_M + (SET_DOWN_HEIGHT_M - HANDS_HEIGHT_M) * t,
+                    held_height + (SET_DOWN_HEIGHT_M - held_height) * t,
                 )
             }
         };
-        let centre = self.upwind_at_start * (p.scoop_stroke_m * (stroke - 0.5)) + DVec3::Z * height;
+        let centre = DVec3::Z * height;
         let up = DVec3::Z * tip.cos() + self.upwind_at_start * tip.sin();
         let held = centre + p.hoop_radius_m() * (side * angle.cos() + up * angle.sin());
         if self.phase == Phase::Filling && self.phase_time_s < PICK_UP_S {
@@ -518,7 +504,6 @@ impl World {
         self.time_s += dt;
         self.phase_time_s += dt;
         self.advance_phase(controls, dt);
-        self.scoop_air(dt);
         self.exchange_heat(controls, dt);
         self.update_inertia();
         self.move_everything(controls, dt);
@@ -534,14 +519,11 @@ impl World {
     fn advance_phase(&mut self, controls: &Controls, dt: f64) {
         match self.phase {
             Phase::Filling => {
-                // Finish the scoop first, so the hands do not jump.
-                let start_of_scoop = (self.scoops_s / self.params.scoop_period_s).fract()
-                    * self.params.scoop_period_s
-                    < dt;
-                if self.gas_volume()
-                    >= self.params.cold_fill_fraction * self.envelope.full_volume_m3
-                    && start_of_scoop
-                {
+                let enough = self.params.cold_fill_fraction * self.envelope.full_volume_m3;
+                // Or as full as the fan and the wind can make it.
+                let stalled = self.gas_volume() > 0.5 * enough
+                    && self.overpressure_pa > STALLED * self.ram_pa;
+                if self.gas_volume() >= enough || stalled {
                     self.enter(Phase::Standing);
                 }
             }
@@ -551,7 +533,7 @@ impl World {
                 }
             }
             Phase::Heating => {
-                let enough = self.lift_kg() > (1.0 + self.params.release_margin) * self.weight_kg();
+                let enough = self.lift_kg() > self.weight_kg() + self.params.release_spare_kg;
                 self.ready_time_s = if enough { self.ready_time_s + dt } else { 0.0 };
                 if controls.auto_release && self.ready_time_s >= RELEASE_DELAY_S {
                     self.enter(Phase::Released);
@@ -571,30 +553,13 @@ impl World {
         self.gas_kg / self.inside_density()
     }
 
-    /// Each forward sweep collects the air the open mouth passes through.
-    fn scoop_air(&mut self, dt: f64) {
-        let p = &self.params;
-        if self.phase != Phase::Filling || self.phase_time_s < PICK_UP_S {
-            return;
-        }
-        let before = self.stroke(self.scoops_s);
-        self.scoops_s += dt;
-        let swept_m = (self.stroke(self.scoops_s) - before).max(0.0) * p.scoop_stroke_m;
-        let room = p.cold_fill_fraction * self.envelope.full_volume_m3 - self.gas_volume();
-        if room > 0.0 {
-            let added =
-                std::f64::consts::PI * p.hoop_radius_m().powi(2) * swept_m * self.outside_density();
-            self.heat.mix_in(self.gas_kg, added, p.air_temperature_k);
-            self.gas_kg += added;
-        }
-    }
-
     /// Area through which air can pass between the inside and the outside.
     fn open_area(&self) -> f64 {
-        if self.phase == Phase::Filling {
-            return 0.0; // the folded film keeps it shut between scoops
-        }
         let radius = self.params.hoop_radius_m();
+        if self.phase == Phase::Filling {
+            // Held up to the fan, which blows the loose film out of the way.
+            return std::f64::consts::PI * radius * radius;
+        }
         // Close to the grass, air can only pass through the gap below the hoop.
         let gap = std::f64::consts::TAU * radius * (self.mouth_centre().z.max(0.0) + GRASS_GAP_M);
         let filled = self.volume_m3 / (COLLAPSED_FRACTION * self.envelope.full_volume_m3);
@@ -625,6 +590,7 @@ impl World {
         self.flows = self.heat.step(
             &self.params,
             self.envelope.film_area_m2,
+            self.envelope.film_kg,
             self.gas_kg,
             surroundings,
             dt,
@@ -685,12 +651,8 @@ impl World {
         let outside = self.outside_density();
         // Pressure difference between inside and outside grows by this much per metre of height.
         let lift_gradient = (outside - self.inside_density()) * GRAVITY_M_S2;
-        for (f, area) in self
-            .force
-            .iter_mut()
-            .zip(&self.envelope.film_area_per_point_m2)
-        {
-            *f = DVec3::Z * (-GRAVITY_M_S2 * p.film_mass_kg_m2 * area);
+        for (f, kg) in self.force.iter_mut().zip(&self.envelope.film_kg_per_point) {
+            *f = DVec3::Z * (-GRAVITY_M_S2 * kg);
         }
         self.force[TETHER_START..BOX_START]
             .fill(DVec3::Z * (-GRAVITY_M_S2 * p.tether_mass_kg / TETHER_POINTS as f64));
@@ -731,6 +693,10 @@ impl World {
             }
         }
 
+        // The fan works like a little more wind.
+        if self.phase == Phase::Filling && self.phase_time_s > PICK_UP_S {
+            ram += p.fan_pressure_pa;
+        }
         self.ram_pa = ram;
 
         let centre = self.box_centre();
@@ -947,12 +913,11 @@ mod tests {
         }
     }
 
-    /// Filled, standing and held, with the air inside `extra_k` warmer than outside. Fills four
-    /// times as fast as usual, only to spend less time on it.
+    /// Filled, standing and held, with the air inside `extra_k` warmer than outside. Fills twice
+    /// as fast as usual, only to spend less time on it.
     fn ready(params: Params, controls: &Controls, extra_k: f64) -> World {
         let params = Params {
-            scoop_period_s: 0.5 * params.scoop_period_s,
-            scoop_stroke_m: 2.0 * params.scoop_stroke_m,
+            fan_pressure_pa: 4.0 * params.fan_pressure_pa,
             ..params
         };
         let mut world = World::new(params, controls);
@@ -994,7 +959,7 @@ mod tests {
     }
 
     fn film_and_hoop_kg(world: &World) -> f64 {
-        world.params.film_mass_kg_m2 * world.envelope.film_area_m2 + world.params.hoop_mass_kg()
+        world.envelope.film_kg + world.params.hoop_mass_kg()
     }
 
     #[test]
@@ -1017,7 +982,12 @@ mod tests {
 
     #[test]
     fn filling_stops_at_the_chosen_amount() {
-        let mut world = World::new(Params::assumed_launch(), &calm());
+        // Strong enough not to stall first: without sun, the film is too heavy for the usual fan.
+        let params = Params {
+            fan_pressure_pa: 4.0,
+            ..Params::assumed_launch()
+        };
+        let mut world = World::new(params, &calm());
         while world.phase == Phase::Filling {
             world.step(&calm());
             assert!(world.time_s < 300.0, "still filling after five minutes");
@@ -1027,9 +997,36 @@ mod tests {
     }
 
     #[test]
+    fn fills_well_in_any_wind_worth_launching_in() {
+        std::thread::scope(|s| {
+            for wind_speed_m_s in [0.5, 1.0, 2.0, 4.0] {
+                s.spawn(move || {
+                    let controls = Controls {
+                        wind_speed_m_s,
+                        ..calm()
+                    };
+                    let mut world = World::new(Params::assumed_launch(), &controls);
+                    while world.phase == Phase::Filling {
+                        world.step(&controls);
+                        assert!(
+                            world.time_s < 240.0,
+                            "still filling at {wind_speed_m_s} m/s"
+                        );
+                    }
+                    let fraction = world.volume_m3 / world.envelope.full_volume_m3;
+                    assert!(
+                        fraction > 0.7,
+                        "only {fraction} full at {wind_speed_m_s} m/s"
+                    );
+                });
+            }
+        });
+    }
+
+    #[test]
     fn warm_air_stays_in_the_open_balloon_at_no_extra_pressure() {
         let mut world = ready(Params::assumed_launch(), &calm(), 9.0);
-        run_at(&mut world, &calm(), 9.0, 30.0);
+        run_at(&mut world, &calm(), 9.0, 60.0); // until it has stopped swaying
         let before = (world.gas_kg, world.air_in_kg, world.air_out_kg);
         run_at(&mut world, &calm(), 9.0, 10.0);
         let (came, went) = (world.air_in_kg - before.1, world.air_out_kg - before.2);
@@ -1204,7 +1201,7 @@ mod tests {
         let mut world = ready(params, &calm(), needed);
         // Long enough to draw in the last of its air.
         run_at(&mut world, &calm(), needed, 30.0);
-        let ratio = world.lift_kg() / (1.05 * world.weight_kg());
+        let ratio = world.lift_kg() / (world.weight_kg() + world.params.release_spare_kg);
         assert!(
             (ratio - 1.0).abs() < 0.02,
             "at {needed} K the lift is {ratio} of what is needed"

@@ -30,24 +30,24 @@
     <p class="intro">These pictures are from the simulator: a 5.8 m balloon carrying 2 kg of instruments, in full sun and a light breeze.</p>
     <ol class="steps">
       <li>
-        <img src="/images/step-1.webp" width="880" height="660" loading="lazy" alt="A person holds the hoop at the mouth of a nearly flat grey balloon.">
-        <h3><time>0:20</time> Scoop in air</h3>
-        <p>A hoop holds the mouth open. Sweeping it through the air fills the balloon in under four minutes.</p>
+        <img src="/images/step-1.webp" width="880" height="660" loading="lazy" alt="On a tarp, a person holds the hoop at the mouth of a nearly flat, see-through grey balloon up to a fan.">
+        <h3><time>0:20</time> Blow in air</h3>
+        <p>A hoop holds the mouth open. A fan and a little wind fill the balloon in about two minutes.</p>
       </li>
       <li>
-        <img src="/images/step-2.webp" width="880" height="660" loading="lazy" alt="The full balloon floats just above the grass, joined by a cord to a small blue box.">
-        <h3><time>3:55</time> Stand it up</h3>
-        <p>The bottom stays open. Warm air rises, so it stays in, like air in an upside-down glass under water. It’s already 9 °C warmer than outside.</p>
+        <img src="/images/step-2.webp" width="880" height="660" loading="lazy" alt="The full balloon floats just above the tarp, joined by a cord to a small blue box.">
+        <h3><time>4:00</time> Stand it up</h3>
+        <p>The bottom stays open. Warm air rises, so it stays in, like air in an upside-down glass under water. At 6 °C warmer than outside, it holds itself up.</p>
       </li>
       <li>
         <img src="/images/step-3.webp" width="880" height="660" loading="lazy" alt="The balloon pulls on its cord, higher above the grass.">
-        <h3><time>4:25</time> Wait for the sun</h3>
-        <p>At 10 °C warmer it pulls hard on its cord, but it can’t quite lift the box yet. As the air expands, some of it leaves through the hoop.</p>
+        <h3><time>7:00</time> Wait for the sun</h3>
+        <p>At 9 °C warmer it pulls hard on its cord, but it can’t quite lift the box yet. As the air expands, some of it leaves through the hoop.</p>
       </li>
       <li>
         <img src="/images/step-4.webp" width="880" height="660" loading="lazy" alt="The balloon rises with an orange parachute and the blue box hanging below it.">
-        <h3><time>4:53</time> Let go</h3>
-        <p>At 11 °C warmer there is more lift than weight, and the box leaves the ground.</p>
+        <h3><time>9:24</time> Let go</h3>
+        <p>At 11 °C warmer it could lift 200 g more than it has to, and the box leaves the ground.</p>
       </li>
     </ol>
   </section>
@@ -55,19 +55,20 @@
   <section class="try">
     <div class="wrap">
       <h2>Guess first, then try it</h2>
-      <p class="intro">With the starting settings, the balloon lifts off after almost five minutes. Change one thing and start again. The speed buttons shorten the wait.</p>
-      <details><summary>Turn the sunlight down from 1000 to 600 W/m².</summary><p>It still flies, after a little over seven minutes.</p></details>
-      <details><summary>Turn it down to 400 W/m².</summary><p>It takes about 13 minutes. The film loses heat almost as fast as the light supplies it.</p></details>
-      <details><summary>Raise the wind from 1 to 5 m/s.</summary><p>Lift-off comes about 40 seconds later, because the wind cools the film.</p></details>
-      <details><summary>Double the weight of the box, to 4 kg.</summary><p>It flies, but only after almost eight minutes. The air has to get 17 °C warmer than outside, not 11 °C.</p></details>
-      <details><summary>Use a smaller balloon, 3.5 m across, with the same 2 kg.</summary><p>It’s still on the ground after 20 minutes. It holds less than a quarter as much air, so it has far less lift.</p></details>
+      <p class="intro">With the starting settings, the balloon lifts off after a little over nine minutes. Change one thing and start again. The speed buttons shorten the wait.</p>
+      <details><summary>Turn the sunlight down from 1000 to 800 W/m².</summary><p>It still flies, after about 14 minutes.</p></details>
+      <details><summary>Turn it down to 600 W/m².</summary><p>It’s still on the ground after 20 minutes. The film loses heat almost as fast as the light supplies it.</p></details>
+      <details><summary>Make it cloudy: 200 W/m².</summary><p>The balloon doesn’t even get warm enough to hold up its own film, so it never stands.</p></details>
+      <details><summary>Raise the wind from 1 to 5 m/s.</summary><p>The balloon fills in half a minute, but lifts off three minutes later, because the wind cools the film.</p></details>
+      <details><summary>Double the weight of the box, to 4 kg.</summary><p>It’s still on the ground after 20 minutes. The air has to get about 16 °C warmer than outside, not 11 °C.</p></details>
+      <details><summary>Use a smaller balloon, 4 m across, with the same 2 kg.</summary><p>It’s still on the ground after 20 minutes. It holds only a third as much air, so it has far less lift.</p></details>
     </div>
   </section>
 
   <section class="wrap">
     <h2>What’s behind it</h2>
-    <p>The balloon is a sheet of simulated film that folds, fills and tugs on its cord. The air inside has a temperature and a weight, and can pass through the open hoop, so lift comes from the physics and isn’t scripted. The film is warmed by the sun, by the light of the sky and by light reflected off the grass. The heating follows <a href="https://github.com/tkschuler/EarthSHAB">EarthSHAB</a>, a model used to plan real solar balloon flights.</p>
-    <p><strong>Use it to learn, not to plan a flight.</strong> The size and weights come from balloons that schools have really launched, but the times haven’t been checked against one. The size of the hoop is a guess. It leaves out gusts and humidity, and it stops 80 m up.</p>
+    <p>The balloon is a sheet of simulated film that folds, fills and tugs on its cord. The air inside has a temperature and a weight, and can pass through the open hoop, so lift comes from the physics and isn’t scripted. The film is thin enough to see through, so it catches only part of the light. It is warmed by the sun, by the light of the sky and by light reflected off the grass. The heating follows <a href="https://github.com/tkschuler/EarthSHAB">EarthSHAB</a>, a model used to plan real solar balloon flights.</p>
+    <p><strong>Use it to learn, not to plan a flight.</strong> The size, weights and hoop come from balloons that schools have really launched. Their builder says a launch takes about 15 minutes in sunny, calm weather. Here it takes 9 to 13, depending on how bright the sun is. How much light the film lets through was chosen to come close to that. It leaves out gusts and humidity, and it stops 80 m up.</p>
     <p>It needs a recent version of Chrome, Edge, Firefox or Safari. A computer works better than a phone.</p>
     <p class="actions"><a class="button" href="/app/">Open the simulator</a></p>
   </section>

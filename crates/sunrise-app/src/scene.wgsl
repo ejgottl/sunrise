@@ -2,7 +2,7 @@ struct Globals {
     view_proj: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>,
     sun_view_proj: mat4x4<f32>,
-    // Camera position relative to the scene origin.
+    // xyz camera position relative to the scene origin, w = light passing one layer of film.
     eye: vec4<f32>,
     // xyz towards the sun, w = brightness from 0 to 1.
     sun: vec4<f32>,
@@ -10,6 +10,8 @@ struct Globals {
     wind: vec4<f32>,
     // Scene origin in the world, wrapped so the grass pattern stays precise.
     origin: vec4<f32>,
+    // xy middle of the tarp relative to the scene origin, zw from there to the middle of a side.
+    tarp: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -55,6 +57,19 @@ fn sunlit(world: vec3<f32>, normal: vec3<f32>) -> f32 {
     }
     let inside = all(uv > vec2(0.0)) && all(uv < vec2(1.0)) && p.z < 1.0;
     return select(1.0, sum / 9.0, inside);
+}
+
+// Light that still reaches the ground in a shadow. Meant for the balloon's: light passes its film
+// twice. Slightly too bright for the solid things.
+fn in_shade(s: f32) -> f32 {
+    return mix(0.6 * g.eye.w * g.eye.w, 1.0, s);
+}
+
+fn on_tarp(p: vec2<f32>) -> bool {
+    let off = p - g.tarp.xy;
+    let half = g.tarp.zw;
+    let square = dot(half, half);
+    return abs(dot(off, half)) < square && abs(dot(off, vec2(-half.y, half.x))) < square;
 }
 
 fn tone(c: vec3<f32>) -> vec4<f32> {
@@ -134,7 +149,7 @@ fn fs_ground(in: GroundOut) -> @location(0) vec4<f32> {
     var c = grass_color(p);
     let fine = noise(p * 23.0) * 0.5 + noise(p * 71.0) * 0.5;
     c *= mix(0.55 + 0.9 * fine, 1.0, smoothstep(6.0, 45.0, d));
-    c = lit(c, vec3(0.0, 0.0, 1.0), in.world, sunlit(in.world, vec3(0.0, 0.0, 1.0)));
+    c = lit(c, vec3(0.0, 0.0, 1.0), in.world, in_shade(sunlit(in.world, vec3(0.0, 0.0, 1.0))));
     return tone(haze(c, in.world));
 }
 
@@ -158,7 +173,7 @@ fn vs_blade(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> B
     let r = hash(seed + 5.5);
     let angle = r * 6.2831853;
     let fade = 1.0 - smoothstep(0.36 * extent, 0.5 * extent, length(local));
-    let height = (0.045 + 0.075 * hash(seed + 9.1)) * fade;
+    let height = (0.045 + 0.075 * hash(seed + 9.1)) * select(fade, 0.0, on_tarp(local));
     let across = vec3(cos(angle), sin(angle), 0.0) * 0.0065;
 
     let t = f32(v / 2u) * 0.5;
@@ -175,7 +190,7 @@ fn vs_blade(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> B
 
 @fragment
 fn fs_blade(in: BladeOut) -> @location(0) vec4<f32> {
-    let c = lit(in.color, vec3(0.0, 0.0, 1.0), in.world, sunlit(in.root + vec3(0.0, 0.0, 0.05), vec3(0.0, 0.0, 1.0)));
+    let c = lit(in.color, vec3(0.0, 0.0, 1.0), in.world, in_shade(sunlit(in.root + vec3(0.0, 0.0, 0.05), vec3(0.0, 0.0, 1.0))));
     return tone(haze(c, in.world));
 }
 
@@ -199,14 +214,35 @@ fn vs_shadow(@location(0) position: vec3<f32>) -> @builtin(position) vec4<f32> {
     return g.sun_view_proj * vec4(position, 1.0);
 }
 
+// The side of a thin sheet that faces the camera.
+fn facing(in: SolidOut) -> vec3<f32> {
+    let n = normalize(in.normal);
+    return select(-n, n, dot(n, g.eye.xyz - in.world) >= 0.0);
+}
+
 @fragment
 fn fs_solid(in: SolidOut) -> @location(0) vec4<f32> {
+    return surface(in, in_shade(sunlit(in.world, facing(in))), 0.0);
+}
+
+@fragment
+fn fs_film(in: SolidOut) -> @location(0) vec4<f32> {
+    let n = facing(in);
     let view = normalize(g.eye.xyz - in.world);
-    var n = normalize(in.normal);
-    // Thin film is seen from both sides.
-    n = select(-n, n, dot(n, view) >= 0.0);
-    let shade = sunlit(in.world, n);
+    let passes = g.eye.w;
+    // Light from the far side makes thin film glow a little.
+    let through = passes * max(-dot(n, g.sun.xyz), 0.0);
+    let c = surface(in, max(sunlit(in.world, n), passes), through);
+    // Seen at a slant, there is more film to look through.
+    let clear = pow(passes, 1.0 / max(dot(n, view), 0.15));
+    return vec4(c.rgb, 1.0 - clear);
+}
+
+fn surface(in: SolidOut, shade: f32, through: f32) -> vec4<f32> {
+    let view = normalize(g.eye.xyz - in.world);
+    let n = facing(in);
     var c = lit(in.color.rgb, n, in.world, shade);
+    c += in.color.rgb * vec3(1.0, 0.94, 0.82) * 2.3 * g.sun.w * through;
     let gloss = in.color.a;
     let fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(n, view), 0.0), 5.0);
     let mirror = reflect(-view, n);

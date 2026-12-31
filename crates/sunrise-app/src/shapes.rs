@@ -1,7 +1,7 @@
 //! Turns the state of the launch into triangles.
 
 use glam::{DVec3, Vec3, Vec4};
-use sunrise_sim::envelope::{RINGS, SEGMENTS, point};
+use sunrise_sim::envelope::{RINGS, SEAMS, SEGMENTS, point, seam_points};
 use sunrise_sim::{
     Controls, World,
     world::{CORD_SEGMENTS, wind_at},
@@ -11,11 +11,15 @@ use sunrise_sim::{
 pub const FLOATS_PER_VERTEX: usize = 10;
 
 // Colors follow photos of a real one: clear film dusted with charcoal, dark tape on the seams,
-// a light blue cooler, and an orange parachute.
+// a light blue cooler, and an orange parachute. The hoop is a thin carbon rod.
 const FILM: Vec4 = Vec4::new(0.095, 0.10, 0.112, 0.9);
-const SEAM: Vec4 = Vec4::new(0.02, 0.02, 0.022, 0.2);
+const TAPE: Vec4 = Vec4::new(0.03, 0.03, 0.033, 0.6);
+const TARP: Vec4 = Vec4::new(0.42, 0.44, 0.46, 0.15);
+const FAN: Vec4 = Vec4::new(0.80, 0.80, 0.78, 0.2);
+const FAN_INSIDE: Vec4 = Vec4::new(0.05, 0.05, 0.055, 0.1);
+const FAN_BLADE: Vec4 = Vec4::new(0.30, 0.42, 0.52, 0.4);
 const PARACHUTE: Vec4 = Vec4::new(0.90, 0.13, 0.02, 0.1);
-const HOOP: Vec4 = Vec4::new(0.85, 0.85, 0.82, 0.3);
+const HOOP: Vec4 = Vec4::new(0.02, 0.02, 0.022, 0.5);
 const STRING: Vec4 = Vec4::new(0.75, 0.68, 0.5, 0.0);
 const FOAM: Vec4 = Vec4::new(0.10, 0.48, 0.68, 0.1);
 const FOAM_LID: Vec4 = Vec4::new(0.16, 0.58, 0.78, 0.1);
@@ -28,13 +32,15 @@ const SOCK: Vec4 = Vec4::new(0.95, 0.30, 0.05, 0.0);
 const SOCK_WHITE: Vec4 = Vec4::new(0.92, 0.92, 0.92, 0.0);
 const POLE: Vec4 = Vec4::new(0.6, 0.6, 0.62, 0.3);
 
-/// Gores of the balloon, joined by visible seams.
-const SEAMS: usize = 5;
+/// Two inches.
+const TAPE_WIDTH_M: f32 = 0.0508;
 
 #[derive(Default)]
 pub struct Shapes {
     pub vertices: Vec<f32>,
     pub indices: Vec<u32>,
+    /// Which of the indices are the balloon's film, which is see-through.
+    pub film: std::ops::Range<u32>,
     pub origin: DVec3,
 }
 
@@ -137,21 +143,99 @@ impl Shapes {
         for (&p, n) in points.iter().zip(&normals) {
             self.vertex(p, n.normalize_or(Vec3::Z), FILM);
         }
+        let first = self.indices.len() as u32;
         self.indices
             .extend(film.iter().flatten().map(|i| start + i));
+        self.film = first..self.indices.len() as u32;
 
         for seam in 0..SEAMS {
             let s = seam * SEGMENTS / SEAMS;
-            let path: Vec<_> = std::iter::once(0)
-                .chain((0..RINGS).map(|ring| point(ring, s)))
-                .map(|i| {
-                    (
-                        points[i as usize] + normals[i as usize].normalize_or(Vec3::Z) * 0.001,
-                        0.014,
-                    )
+            // Sideways along the film, from the points on either side.
+            let across = |i: u32| {
+                let ring = (i as usize).saturating_sub(1) / SEGMENTS;
+                let [a, b] = [s + SEGMENTS - 1, s + 1].map(|k| points[point(ring, k) as usize]);
+                (b - a).normalize_or(Vec3::X) * (0.5 * TAPE_WIDTH_M)
+            };
+            let start = self.next();
+            for &i in &seam_points(seam) {
+                let n = normals[i as usize].normalize_or(Vec3::Z);
+                // Clear of the film, so that the two never flicker.
+                let middle = points[i as usize] + n * 0.008;
+                for side in [-1.0, 1.0] {
+                    self.vertex(middle + across(i) * side, n, TAPE);
+                }
+            }
+            for i in (start..self.next() - 2).step_by(2) {
+                self.indices.extend([i, i + 2, i + 1, i + 1, i + 2, i + 3]);
+            }
+        }
+    }
+
+    /// A sheet on the ground under the balloon. `half` reaches from its middle to one side.
+    pub fn tarp(&mut self, centre: DVec3, half: DVec3) {
+        let side = DVec3::Z.cross(half);
+        let corners = std::array::from_fn(|i| {
+            let sign = |bit: usize| if i & bit != 0 { 1.0 } else { -1.0 };
+            let top = if i & 4 != 0 { -0.004 } else { -0.05 };
+            self.local(centre + half * sign(1) + side * sign(2) + DVec3::Z * top)
+        });
+        self.block(corners, TARP);
+    }
+
+    /// A box fan standing on the ground. It blows along `towards`. `turned` is its blades' angle.
+    pub fn fan(&mut self, foot: DVec3, towards: DVec3, turned: f32) {
+        const HALF: f32 = 0.27;
+        const DEPTH: f32 = 0.06;
+        let front = towards.as_vec3().normalize_or(Vec3::X);
+        let left = Vec3::Z.cross(front);
+        let middle = self.local(foot) + Vec3::Z * HALF;
+        let at = |f: f32, l: f32, z: f32| middle + front * f + left * l + Vec3::Z * z;
+        // Four boards around the opening.
+        let bars = [
+            (0.0, HALF - 0.02, HALF, 0.02),
+            (0.0, 0.02 - HALF, HALF, 0.02),
+            (HALF - 0.02, 0.0, 0.02, HALF),
+            (0.02 - HALF, 0.0, 0.02, HALF),
+        ];
+        for (l, z, wide, high) in bars {
+            let corners = std::array::from_fn(|i| {
+                let sign = |bit: usize| if i & bit != 0 { 1.0 } else { -1.0 };
+                at(DEPTH * sign(1), l + wide * sign(2), z + high * sign(4))
+            });
+            self.block(corners, FAN);
+        }
+        self.capsule(
+            at(-0.03, 0.0, 0.0),
+            at(0.03, 0.0, 0.0),
+            0.05,
+            0.05,
+            FAN_INSIDE,
+        );
+        for blade in 0..5 {
+            let angle = turned + std::f32::consts::TAU * blade as f32 / 5.0;
+            let point =
+                |r: f32, a: f32, f: f32| at(f, r * (angle + a).cos(), r * (angle + a).sin());
+            let (p, i) = (
+                [
+                    point(0.04, 0.0, -0.02),
+                    point(0.22, -0.3, -0.03),
+                    point(0.22, 0.3, 0.03),
+                    point(0.04, 0.6, 0.02),
+                ],
+                self.next(),
+            );
+            p.iter().for_each(|&q| self.vertex(q, front, FAN_BLADE));
+            self.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+        }
+        // The guard: thin rings in front.
+        for r in [0.09, 0.16, 0.23] {
+            let ring: Vec<_> = (0..=25)
+                .map(|k| {
+                    let (sin, cos) = (std::f32::consts::TAU * k as f32 / 24.0).sin_cos();
+                    (at(DEPTH, r * cos, r * sin), 0.002)
                 })
                 .collect();
-            self.tube(&path, 5, |_| SEAM);
+            self.tube(&ring, 4, |_| FAN);
         }
     }
 
@@ -160,7 +244,7 @@ impl Shapes {
         let film = world.film_points();
         let rim = |s: usize| self.local(film[point(RINGS - 1, s) as usize]);
         // One piece past the start, so the ring has no gap.
-        let ring: Vec<_> = (0..=SEGMENTS + 1).map(|s| (rim(s), 0.012)).collect();
+        let ring: Vec<_> = (0..=SEGMENTS + 1).map(|s| (rim(s), 0.006)).collect();
         let cords = CORD_SEGMENTS.map(rim);
         let knot = self.local(world.tether_points()[0]);
         self.tube(&ring, 8, |_| HOOP);

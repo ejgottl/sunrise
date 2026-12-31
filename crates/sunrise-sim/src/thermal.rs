@@ -5,7 +5,7 @@
 //! `sphere_balloon.py`), except where a comment says otherwise. They are written anew in Rust. Its
 //! license is in `web/licenses/EarthSHAB.txt`, and has to stay with sunrise.
 //!
-//! Left out: sunlight passing through the film, the balloon's own shadow on the grass below it (so
+//! Unlike in EarthSHAB, the film lets part of the light through. Left out: the balloon's own shadow on the grass below it (so
 //! the light from the grass is slightly overestimated), extra scattered light from clouds, and
 //! humidity.
 
@@ -139,12 +139,13 @@ impl Heat {
         // Half of the surroundings is sky and half is grass, taken to be at air temperature.
         let surroundings_t4 =
             0.5 * sky_temperature(p.air_temperature_k).powi(4) + 0.5 * p.air_temperature_k.powi(4);
+        let absorbed = p.balloon_light_absorbed();
         // Likewise for light: averaged over the balloon, the film faces half sky and half grass.
-        let half_absorbs_m2 = 0.5 * p.film_solar_absorptivity * film_area_m2;
+        let half_absorbs_m2 = 0.5 * absorbed * film_area_m2;
         let sky = sky_light(s.sunlight_w_m2, p.sun_elevation_rad);
         let grass = grass_light(s.sunlight_w_m2, p.sun_elevation_rad, p.grass_reflectivity);
         Flows {
-            sun_to_film: p.film_solar_absorptivity * s.sunlight_w_m2 * s.sunlit_area_m2,
+            sun_to_film: absorbed * s.sunlight_w_m2 * s.sunlit_area_m2,
             sky_light_to_film: half_absorbs_m2 * sky,
             grass_light_to_film: half_absorbs_m2 * grass * s.fullness.clamp(0.0, 1.0),
             film_to_outside_air: h_out * film_area_m2 * (self.film_k - p.air_temperature_k),
@@ -162,12 +163,13 @@ impl Heat {
         &mut self,
         p: &Params,
         film_area_m2: f64,
+        film_mass_kg: f64,
         gas_mass_kg: f64,
         s: Surroundings,
         dt_s: f64,
     ) -> Flows {
         let f = self.flows(p, film_area_m2, s);
-        let film_j_k = p.film_mass_kg_m2 * film_area_m2 * p.film_heat_capacity_j_kg_k;
+        let film_j_k = film_mass_kg * p.film_heat_capacity_j_kg_k;
         self.film_k += dt_s
             * (f.light_to_film()
                 - f.film_to_outside_air
@@ -211,7 +213,14 @@ mod tests {
         };
         let mut flows = Flows::default();
         for _ in 0..3600 * 30 {
-            flows = heat.step(&p, area_m2, gas_kg, s, 1.0 / 30.0);
+            flows = heat.step(
+                &p,
+                area_m2,
+                p.film_mass_kg_m2 * area_m2,
+                gas_kg,
+                s,
+                1.0 / 30.0,
+            );
         }
         (heat, flows)
     }

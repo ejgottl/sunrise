@@ -11,6 +11,10 @@ sunrise is `MIT OR Apache-2.0`, and everything in it has to fit that.
 - When you borrow a formula, a constant or a method, name the source in a comment there. If its license asks for a notice, put the text in `web/licenses` and make sure the build includes it, as with EarthSHAB.
 - Photos, videos and names from school launches stay out of the repository and the site.
 
+## Version
+
+The number is in `Cargo.toml`, and the window and the site take it from there. `README.md` repeats it, and the build checks that they agree. Raise it before publishing something users would notice: the last part for fixes, the middle part for anything new.
+
 ## Checks
 
 Run `scripts/check-all.sh` before every commit.

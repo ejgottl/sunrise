@@ -1,5 +1,6 @@
 //! The window: controls on the left, the field on the right.
 
+use crate::dial;
 use crate::renderer::{Renderer, View};
 use crate::shapes::Shapes;
 use crate::stage::{Camera, Stage};
@@ -11,6 +12,8 @@ use sunrise_sim::{Controls, FRAME_DT_S, Params, Phase, Readout, World, world::FI
 /// Longest time to spend on physics per picture. Beyond this the launch runs slower than asked.
 const PHYSICS_BUDGET_S: f64 = 0.014;
 const MPH_PER_M_S: f64 = 2.236_936;
+const STORY_HEIGHT: f32 = 78.0;
+const MAX_WIND_M_S: f64 = 8.0;
 /// Narrower than this, the controls start out hidden.
 const NARROW: f32 = 700.0;
 
@@ -25,9 +28,7 @@ pub struct App {
     wind_from_deg: f64,
     speed: f64,
     playing: bool,
-    /// Simulated time still to be caught up on.
-    behind_s: f64,
-    too_slow: bool,
+    pace: Pace,
     show_controls: Option<bool>,
     scene: Arc<Mutex<Scene>>,
 }
@@ -114,6 +115,57 @@ fn describe_sun(w_m2: f64) -> &'static str {
     }
 }
 
+/// How many physics steps to take for each picture. Pictures do not arrive at perfectly even times,
+/// and a step does not always take equally long. Following every wobble makes the launch jerk, so
+/// this follows averages instead.
+#[derive(Default)]
+struct Pace {
+    /// Average time between pictures, and to work out one step. Zero until measured.
+    picture_s: f64,
+    step_s: f64,
+    /// Part of a step still owed, or already given.
+    owed: f64,
+    /// From 0 to 1: how often the computer could not keep up lately.
+    short: f64,
+}
+
+impl Pace {
+    fn steps(&mut self, elapsed_s: f64, speed: f64) -> usize {
+        // Ignore long pauses, such as a hidden browser tab.
+        blend(&mut self.picture_s, elapsed_s.min(0.1), 0.1);
+        let wanted = self.owed + self.picture_s * speed / FRAME_DT_S;
+        let able = if self.step_s > 0.0 {
+            (PHYSICS_BUDGET_S / self.step_s).max(1.0)
+        } else {
+            1.0
+        };
+        let steps = wanted.min(able).round().max(0.0);
+        self.owed = (wanted - steps).clamp(-0.5, 0.5);
+        let missed = if wanted > able + 0.5 { 1.0 } else { 0.0 };
+        self.short += 0.03 * (missed - self.short);
+        steps as usize
+    }
+
+    fn took(&mut self, steps: usize, seconds: f64) {
+        if steps > 0 {
+            blend(&mut self.step_s, seconds / steps as f64, 0.05);
+        }
+    }
+
+    fn too_slow(&self) -> bool {
+        self.short > 0.5
+    }
+}
+
+/// Moves a running average towards a new value. The first value is taken as it is.
+fn blend(average: &mut f64, value: f64, share: f64) {
+    if *average == 0.0 {
+        *average = value;
+    } else {
+        *average += share * (value - *average);
+    }
+}
+
 fn describe_wind(m_s: f64) -> &'static str {
     match m_s {
         ..0.3 => "calm",
@@ -152,8 +204,7 @@ impl App {
             wind_from_deg,
             speed: 1.0,
             playing: true,
-            behind_s: 0.0,
-            too_slow: false,
+            pace: Pace::default(),
             show_controls: None,
             scene: Arc::new(Mutex::new(Scene {
                 renderer: Renderer::new(&gpu.device, gpu.target_format),
@@ -166,7 +217,6 @@ impl App {
         let camera = self.stage.camera;
         self.stage = Stage::new(self.next.clone(), &self.controls, camera);
         self.needed_now_k = self.needed_next_k;
-        self.behind_s = 0.0;
         self.playing = true;
     }
 
@@ -174,20 +224,13 @@ impl App {
         if !self.playing {
             return;
         }
-        // Ignore long pauses, such as a hidden browser tab.
-        let elapsed = f64::from(ctx.input(|i| i.unstable_dt)).min(0.1);
-        self.behind_s += elapsed * self.speed;
+        let elapsed_s = f64::from(ctx.input(|i| i.unstable_dt));
+        let steps = self.pace.steps(elapsed_s, self.speed);
         let started = now_s();
-        self.too_slow = false;
-        while self.behind_s >= FRAME_DT_S {
-            if now_s() - started > PHYSICS_BUDGET_S {
-                self.behind_s = 0.0;
-                self.too_slow = true;
-                break;
-            }
+        for _ in 0..steps {
             self.stage.step(&self.controls);
-            self.behind_s -= FRAME_DT_S;
         }
+        self.pace.took(steps, now_s() - started);
         ctx.request_repaint();
     }
 
@@ -216,9 +259,12 @@ impl App {
                 ui.selectable_value(&mut self.speed, speed, format!("{speed:.0}×"));
             }
         });
-        if self.too_slow {
-            ui.small("This computer can't keep up with that speed.");
-        }
+        // Always takes up its line, so that the controls below stay where they are.
+        ui.small(if self.pace.too_slow() {
+            "This computer can't keep up with that speed."
+        } else {
+            " "
+        });
 
         ui.separator();
         ui.strong("Weather");
@@ -235,18 +281,30 @@ impl App {
             describe_wind(*wind),
             *wind * MPH_PER_M_S
         ));
-        ui.add(
-            egui::Slider::new(wind, 0.0..=8.0)
-                .step_by(0.1)
-                .fixed_decimals(1)
-                .suffix(" m/s"),
-        );
-        ui.label(format!("Wind from the {}", compass(self.wind_from_deg)));
-        ui.add(
-            egui::Slider::new(&mut self.wind_from_deg, 0.0..=359.0)
-                .step_by(1.0)
-                .suffix("°"),
-        );
+        ui.label(format!("from the {}", compass(self.wind_from_deg)));
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                dial::gauge(ui, wind, MAX_WIND_M_S, "m/s");
+                ui.add(
+                    egui::DragValue::new(wind)
+                        .range(0.0..=MAX_WIND_M_S)
+                        .speed(0.05)
+                        .fixed_decimals(1)
+                        .suffix(" m/s"),
+                );
+            });
+            ui.add_space(8.0);
+            ui.vertical(|ui| {
+                dial::compass(ui, &mut self.wind_from_deg);
+                ui.add(
+                    egui::DragValue::new(&mut self.wind_from_deg)
+                        .range(0.0..=359.0)
+                        .speed(1.0)
+                        .fixed_decimals(0)
+                        .suffix("°"),
+                );
+            });
+        });
         self.controls.wind_heading_rad = heading_rad(self.wind_from_deg);
 
         ui.separator();
@@ -266,6 +324,8 @@ impl App {
                 ui.checkbox(&mut self.stage.camera.from_ground, "Watch from the ground");
                 ui.small("Drag to look around. Scroll or pinch to zoom.");
             });
+        ui.add_space(8.0);
+        ui.weak(RichText::new(concat!("sunrise ", env!("CARGO_PKG_VERSION"))).small());
         ui.add_space(8.0);
     }
 
@@ -364,6 +424,14 @@ impl App {
                 .suffix(" g/m²"),
         );
         self.next.film_mass_kg_m2 = film / 1e3;
+        ui.label("Light that passes through each layer of film");
+        let mut passed = self.next.film_light_passed * 100.0;
+        ui.add(
+            egui::Slider::new(&mut passed, 5.0..=80.0)
+                .step_by(1.0)
+                .suffix(" %"),
+        );
+        self.next.film_light_passed = passed / 100.0;
         ui.label("Air temperature outside");
         let mut celsius = self.next.air_temperature_k - 273.15;
         ui.add(
@@ -392,7 +460,7 @@ impl App {
         match r.phase {
             Phase::Filling => (
                 "1. Filling",
-                "Air is scooped in by hand through the hoop at the open end.".to_owned(),
+                "A fan blows air in through the hoop at the open end. Any wind helps.".to_owned(),
             ),
             Phase::Standing => (
                 "2. Standing it up",
@@ -404,7 +472,7 @@ impl App {
                 let coming = self.stage.world.warmth_coming(&self.controls);
                 let text = match self.needed_now_k {
                     _ if r.lift_kg > r.weight_kg => {
-                        "There is enough lift to carry the box.".to_owned()
+                        "The balloon pulls on its line hard enough to carry the box. It is let go once it can lift a little more.".to_owned()
                     }
                     Some(needed) if coming < needed => format!(
                         "The air inside is {now:.0} °C warmer than outside. It needs {needed:.0} °C to fly, but this sun and wind will only give about {:.0} °C.",
@@ -474,6 +542,8 @@ impl App {
                 .corner_radius(6)
                 .inner_margin(10)
                 .show(ui, |ui| {
+                    // Room for three lines, so the box does not change size with every number.
+                    ui.set_min_size(egui::vec2(width - 20.0, STORY_HEIGHT));
                     ui.horizontal(|ui| {
                         let shown = self.show_controls.unwrap_or(true);
                         if ui
@@ -507,5 +577,47 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.field(ui));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Steps per picture after a second to settle, with pictures 1/60 s apart, give or take 20 %.
+    fn steps(speed: f64, step_s: f64) -> (Vec<usize>, Pace) {
+        let mut pace = Pace::default();
+        let mut taken = Vec::new();
+        for i in 0..600 {
+            let wobble = 1.0 + 0.2 * (f64::from(i) * 2.4).sin();
+            let n = pace.steps(wobble / 60.0, speed);
+            pace.took(n, n as f64 * step_s * wobble);
+            taken.push(n);
+        }
+        (taken.split_off(60), pace)
+    }
+
+    #[test]
+    fn uneven_pictures_do_not_make_the_launch_jerk() {
+        for speed in [1.0, 2.0, 4.0, 8.0] {
+            let (taken, pace) = steps(speed, 0.0005);
+            assert!(!pace.too_slow());
+            let spread = taken.iter().max().unwrap() - taken.iter().min().unwrap();
+            assert!(spread <= 1, "at {speed}x: {taken:?}");
+            let average = taken.iter().sum::<usize>() as f64 / taken.len() as f64;
+            assert!(
+                (average / speed - 1.0).abs() < 0.01,
+                "at {speed}x: {average}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_slow_computer_runs_slower_but_evenly() {
+        // 14 ms are enough for 5 steps of 2.8 ms, not 8.
+        let (taken, pace) = steps(8.0, 0.0028);
+        assert!(pace.too_slow());
+        let spread = taken.iter().max().unwrap() - taken.iter().min().unwrap();
+        assert!(spread <= 1 && taken[0] >= 4, "{taken:?}");
     }
 }

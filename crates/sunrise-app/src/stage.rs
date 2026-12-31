@@ -8,6 +8,8 @@ use sunrise_sim::{Controls, FRAME_DT_S, Params, Phase, World, world::wind_at};
 
 /// Metres per second at which the person walks between jobs.
 const WALK_M_S: f64 = 1.3;
+/// The tarp is 30 feet square.
+const TARP_SIDE_M: f64 = 9.144;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Camera {
@@ -82,13 +84,10 @@ impl Stage {
         let upwind = self.world.upwind_at_start();
         let side = self.person_side();
         match self.world.readout().phase {
-            // Beside the open mouth, moving with each scoop.
+            // Beside the open mouth, holding the hoop up to the fan.
             Phase::Filling | Phase::Standing => {
-                let along = self.world.mouth_centre().dot(upwind);
-                (
-                    upwind * (0.15 + 0.6 * along) + side * 0.72,
-                    -side - upwind * 0.25,
-                )
+                let reach = 0.22 + self.world.params().hoop_radius_m();
+                (upwind * 0.15 + side * reach, -side - upwind * 0.25)
             }
             _ => {
                 let height = self.world.readout().box_height_m;
@@ -191,8 +190,21 @@ impl Stage {
         shapes.hoop(&self.world);
         shapes.tether(&self.world);
         shapes.payload(&self.world);
-        shapes.person(self.feet, self.facing, self.hands());
         let upwind = self.world.upwind_at_start();
+        // The empty balloon lies on the tarp, and the fan stands at its edge.
+        let tarp_centre = upwind * (1.6 - 0.5 * TARP_SIDE_M);
+        let tarp_half = upwind * (0.5 * TARP_SIDE_M);
+        shapes.tarp(tarp_centre, tarp_half);
+        // Off to one side, clear of the line to the box.
+        let fan = upwind * 1.15 - self.person_side() * 0.45;
+        let running = matches!(self.world.readout().phase, Phase::Filling);
+        let turned = if running {
+            47.0 * self.world.readout().time_s
+        } else {
+            0.0
+        };
+        shapes.fan(fan, -fan, (turned % std::f64::consts::TAU) as f32);
+        shapes.person(self.feet, self.facing, self.hands());
         let sock = upwind * 3.2 + self.person_side() * 3.0;
         let time_s = self.world.readout().time_s;
         shapes.windsock(sock, controls, time_s);
@@ -217,6 +229,9 @@ impl Stage {
             time_s: (time_s % 3600.0) as f32,
             shadow_centre: (centre - origin).as_vec3(),
             shadow_radius: radius as f32,
+            film_passes: self.world.params().film_light_passed as f32,
+            tarp_centre: (tarp_centre - origin).as_vec3(),
+            tarp_half: tarp_half.as_vec3(),
         }
     }
 }

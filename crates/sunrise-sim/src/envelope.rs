@@ -8,6 +8,8 @@ use glam::DVec3;
 pub const RINGS: usize = 28;
 /// Points around each ring.
 pub const SEGMENTS: usize = 40;
+/// Gores of the balloon, and so taped seams between them.
+pub const SEAMS: usize = 5;
 /// Number of film points: the crown and all the rings.
 pub const POINTS: usize = 1 + RINGS * SEGMENTS;
 
@@ -33,6 +35,9 @@ pub struct Envelope {
     pub fold_pairs: Vec<Edge>,
     pub film_area_per_point_m2: Vec<f64>,
     pub film_area_m2: f64,
+    /// Film and tape.
+    pub film_kg_per_point: Vec<f64>,
+    pub film_kg: f64,
     pub full_volume_m3: f64,
 }
 
@@ -43,6 +48,14 @@ pub fn point(ring: usize, segment: usize) -> u32 {
 
 pub fn mouth_points() -> std::ops::Range<usize> {
     1 + (RINGS - 1) * SEGMENTS..POINTS
+}
+
+/// The points along a taped seam, from the crown to the mouth.
+pub fn seam_points(seam: usize) -> Vec<u32> {
+    let segment = seam * SEGMENTS / SEAMS;
+    std::iter::once(0)
+        .chain((0..RINGS).map(|ring| point(ring, segment)))
+        .collect()
 }
 
 impl Envelope {
@@ -137,6 +150,19 @@ impl Envelope {
                 .for_each(|&i| film_area_per_point_m2[i as usize] += area / 3.0);
         }
         let film_area_m2 = film_area_per_point_m2.iter().sum();
+        let mut film_kg_per_point: Vec<f64> = film_area_per_point_m2
+            .iter()
+            .map(|area| p.film_mass_kg_m2 * area)
+            .collect();
+        for seam in 0..SEAMS {
+            for pair in seam_points(seam).windows(2) {
+                let [a, b] = [pair[0] as usize, pair[1] as usize];
+                let piece_kg = p.tape_mass_kg_m * full_shape[a].distance(full_shape[b]);
+                film_kg_per_point[a] += 0.5 * piece_kg;
+                film_kg_per_point[b] += 0.5 * piece_kg;
+            }
+        }
+        let film_kg = film_kg_per_point.iter().sum();
         let full_volume_m3 = volume(&full_shape, film.iter().chain(&lid));
         Self {
             full_shape,
@@ -146,6 +172,8 @@ impl Envelope {
             fold_pairs,
             film_area_per_point_m2,
             film_area_m2,
+            film_kg_per_point,
+            film_kg,
             full_volume_m3,
         }
     }
