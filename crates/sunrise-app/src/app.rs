@@ -392,11 +392,12 @@ impl App {
         match r.phase {
             Phase::Filling => (
                 "1. Filling",
-                "Air is scooped in by hand through the open neck.".to_owned(),
+                "Air is scooped in by hand through the hoop at the open end.".to_owned(),
             ),
-            Phase::Tying => (
-                "2. Tying the neck",
-                "The air is in. The neck is gathered and tied off.".to_owned(),
+            Phase::Standing => (
+                "2. Standing it up",
+                "The hoop is set down. The bottom stays open, but warm air rises, so it stays in."
+                    .to_owned(),
             ),
             Phase::Heating => {
                 let now = r.air_inside_k - self.stage.world.params().air_temperature_k;
@@ -410,7 +411,7 @@ impl App {
                         coming.max(0.0)
                     ),
                     Some(needed) => format!(
-                        "Sunlight on the dark film warms the air inside, which expands. It is {now:.0} °C warmer than outside, and needs {needed:.0} °C to fly."
+                        "Sunlight on the dark film warms the air inside. It expands, and some leaves through the open bottom. It is {now:.0} °C warmer than outside, and needs {needed:.0} °C to fly."
                     ),
                     None => "This balloon is too heavy to fly.".to_owned(),
                 };

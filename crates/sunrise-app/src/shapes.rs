@@ -2,7 +2,10 @@
 
 use glam::{DVec3, Vec3, Vec4};
 use sunrise_sim::envelope::{RINGS, SEGMENTS, point};
-use sunrise_sim::{Controls, Phase, World, world::wind_at};
+use sunrise_sim::{
+    Controls, World,
+    world::{CORD_SEGMENTS, wind_at},
+};
 
 /// Position, normal, color, gloss.
 pub const FLOATS_PER_VERTEX: usize = 10;
@@ -12,6 +15,7 @@ pub const FLOATS_PER_VERTEX: usize = 10;
 const FILM: Vec4 = Vec4::new(0.095, 0.10, 0.112, 0.9);
 const SEAM: Vec4 = Vec4::new(0.02, 0.02, 0.022, 0.2);
 const PARACHUTE: Vec4 = Vec4::new(0.90, 0.13, 0.02, 0.1);
+const HOOP: Vec4 = Vec4::new(0.85, 0.85, 0.82, 0.3);
 const STRING: Vec4 = Vec4::new(0.75, 0.68, 0.5, 0.0);
 const FOAM: Vec4 = Vec4::new(0.10, 0.48, 0.68, 0.1);
 const FOAM_LID: Vec4 = Vec4::new(0.16, 0.58, 0.78, 0.1);
@@ -151,6 +155,20 @@ impl Shapes {
         }
     }
 
+    /// The hoop, and the three cords from it that meet at the top of the tether.
+    pub fn hoop(&mut self, world: &World) {
+        let film = world.film_points();
+        let rim = |s: usize| self.local(film[point(RINGS - 1, s) as usize]);
+        // One piece past the start, so the ring has no gap.
+        let ring: Vec<_> = (0..=SEGMENTS + 1).map(|s| (rim(s), 0.012)).collect();
+        let cords = CORD_SEGMENTS.map(rim);
+        let knot = self.local(world.tether_points()[0]);
+        self.tube(&ring, 8, |_| HOOP);
+        for cord in cords {
+            self.tube(&[(cord, 0.005), (knot, 0.005)], 5, |_| STRING);
+        }
+    }
+
     pub fn tether(&mut self, world: &World) {
         let path: Vec<_> = world
             .tether_points()
@@ -172,10 +190,15 @@ impl Shapes {
             let c = self.local(*corner);
             self.tube(&[(end, 0.004), (c, 0.004)], 5, |_| STRING);
         }
-        let neck = path[0].0;
-        if !matches!(world.readout().phase, Phase::Filling | Phase::Tying) {
-            self.capsule(neck, path[1].0.lerp(neck, 0.7), 0.028, 0.02, SEAM);
-        }
+        // A small tracker, just below where the cords meet.
+        let (top, along) = (path[0].0, (path[1].0 - path[0].0).normalize_or(-Vec3::Z));
+        self.capsule(
+            top + along * 0.08,
+            top + along * 0.16,
+            0.035,
+            0.035,
+            SOCK_WHITE,
+        );
     }
 
     pub fn payload(&mut self, world: &World) {

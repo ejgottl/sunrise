@@ -5,8 +5,10 @@
 pub struct Params {
     /// Diameter of the balloon when it is a full sphere.
     pub diameter_m: f64,
-    /// Radius of the opening while air is being scooped in, as a fraction of the diameter.
-    pub mouth_radius_per_diameter: f64,
+    /// Radius of the hoop that holds the mouth open, as a fraction of the balloon's diameter.
+    pub hoop_radius_per_diameter: f64,
+    /// Mass of the hoop per metre of its length.
+    pub hoop_mass_kg_m: f64,
     pub film_mass_kg_m2: f64,
     /// Young's modulus times thickness.
     pub film_stiffness_n_m: f64,
@@ -24,9 +26,10 @@ pub struct Params {
     pub cold_fill_fraction: f64,
     /// Time for one scoop, there and back.
     pub scoop_period_s: f64,
-    /// Distance the open mouth is swept through the air in one scoop.
+    /// Distance the hoop is swept through the air in one scoop.
     pub scoop_stroke_m: f64,
-    pub tying_time_s: f64,
+    /// Time to set the hoop down on the grass once the balloon is full.
+    pub standing_time_s: f64,
     pub air_temperature_k: f64,
     pub air_pressure_pa: f64,
     pub sun_elevation_rad: f64,
@@ -53,19 +56,13 @@ pub struct Controls {
     pub auto_release: bool,
 }
 
-/// Radius of the tied neck. Numerical: real necks are thinner, but then the film points around the
-/// neck crowd together and their motion becomes unstable. At 0.007 a 6 m balloon tore itself apart.
-const TIED_RADIUS_PER_DIAMETER: f64 = 0.016;
-
 impl Params {
-    /// Radius of the opening while air is being scooped in.
-    pub fn mouth_radius_m(&self) -> f64 {
-        self.mouth_radius_per_diameter * self.diameter_m
+    pub fn hoop_radius_m(&self) -> f64 {
+        self.hoop_radius_per_diameter * self.diameter_m
     }
 
-    /// Radius of the neck once it is tied off.
-    pub fn tied_radius_m(&self) -> f64 {
-        TIED_RADIUS_PER_DIAMETER * self.diameter_m
+    pub fn hoop_mass_kg(&self) -> f64 {
+        self.hoop_mass_kg_m * std::f64::consts::TAU * self.hoop_radius_m()
     }
 
     /// A school launch. The size and the two weights are the real balloon's, as told by its builder.
@@ -74,11 +71,12 @@ impl Params {
         Self {
             // From the builder: five gores, each cut from film 30 ft long and 12 ft wide.
             diameter_m: 5.8,
-            mouth_radius_per_diameter: 0.1, // guess: fills by hand in about three minutes
-            // The builder's envelope weighs about 2 kg, here spread evenly over the sphere. The bare
-            // 8 um film is only about 0.8 kg of that. The rest is tape, charcoal and a hoop at the
-            // mouth, which really sits at the bottom.
-            film_mass_kg_m2: 0.0189,
+            hoop_radius_per_diameter: 0.5 / 5.8, // guess: a common 1 m hula hoop
+            hoop_mass_kg_m: 0.4 / std::f64::consts::PI, // guess: 0.4 kg for that hoop
+            // The builder's envelope weighs about 2 kg with the hoop. The other 1.6 kg is spread evenly
+            // over the film here. The bare 8 um film is only about 0.8 kg of that, and the rest is
+            // tape and charcoal.
+            film_mass_kg_m2: 0.0151,
             film_stiffness_n_m: 2000.0,        // about 200 MPa x 10 um
             film_heat_capacity_j_kg_k: 2000.0, // EarthSHAB
             film_solar_absorptivity: 0.93,     // EarthSHAB
@@ -90,7 +88,7 @@ impl Params {
             cold_fill_fraction: 0.9,
             scoop_period_s: 1.6,
             scoop_stroke_m: 0.8,
-            tying_time_s: 4.0,
+            standing_time_s: 6.0,
             air_temperature_k: 288.15,
             air_pressure_pa: 101_325.0,
             sun_elevation_rad: 45f64.to_radians(),
@@ -108,11 +106,12 @@ impl Params {
         };
         check("diameter_m", self.diameter_m, 1.0, 8.0);
         check(
-            "mouth_radius_per_diameter",
-            self.mouth_radius_per_diameter,
-            2.0 * TIED_RADIUS_PER_DIAMETER,
+            "hoop_radius_per_diameter",
+            self.hoop_radius_per_diameter,
+            0.03,
             0.11, // wider would touch the grass on the largest balloon
         );
+        check("hoop_mass_kg_m", self.hoop_mass_kg_m, 0.01, 1.0);
         check("film_mass_kg_m2", self.film_mass_kg_m2, 0.001, 0.2);
         check("film_stiffness_n_m", self.film_stiffness_n_m, 10.0, 1e5);
         check(
@@ -135,7 +134,7 @@ impl Params {
         check("cold_fill_fraction", self.cold_fill_fraction, 0.1, 1.0);
         check("scoop_period_s", self.scoop_period_s, 0.2, 10.0);
         check("scoop_stroke_m", self.scoop_stroke_m, 0.1, 2.0);
-        check("tying_time_s", self.tying_time_s, 0.5, 60.0);
+        check("standing_time_s", self.standing_time_s, 0.5, 60.0);
         check("air_temperature_k", self.air_temperature_k, 230.0, 325.0);
         check("air_pressure_pa", self.air_pressure_pa, 5e4, 1.1e5);
         check(

@@ -4,7 +4,7 @@
 
 ![A big grey balloon lifts a small blue box off a grassy field, with a person in a straw hat beside it](web/images/preview.jpg)
 
-A solar balloon is a big, light, dark bag of air. The sun warms the air inside until the whole thing floats away. sunrise simulates the launch in real time: air is scooped in, the film fills and warms, the balloon pulls on its cord, and it lifts off with its box of instruments. You can change the sunlight and the wind while it runs, and the size and weight of the balloon before it starts.
+A solar balloon is a big, light, dark bag of air. The sun warms the air inside until the whole thing floats away. sunrise simulates the launch in real time: air is scooped in through a hoop, the film fills and warms, the balloon pulls on its cord, and it lifts off with its box of instruments. You can change the sunlight and the wind while it runs, and the size and weight of the balloon before it starts.
 
 **[Open it in your browser](https://sunrise.lumarestic.com/app/)** · **[See how a launch goes](https://sunrise.lumarestic.com)**
 

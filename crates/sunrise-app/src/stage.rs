@@ -83,7 +83,7 @@ impl Stage {
         let side = self.person_side();
         match self.world.readout().phase {
             // Beside the open mouth, moving with each scoop.
-            Phase::Filling | Phase::Tying => {
+            Phase::Filling | Phase::Standing => {
                 let along = self.world.mouth_centre().dot(upwind);
                 (
                     upwind * (0.15 + 0.6 * along) + side * 0.72,
@@ -132,7 +132,10 @@ impl Stage {
         let rim =
             |fraction: f64| film[point(RINGS - 1, (fraction * SEGMENTS as f64) as usize) as usize];
         match self.world.readout().phase {
-            Phase::Filling | Phase::Tying => {
+            Phase::Filling | Phase::Standing => {
+                if self.world.mouth_centre().z < 0.5 {
+                    return [None, None]; // too low to reach
+                }
                 // The two edges of the opening nearest the person, one high and one low.
                 let side = self.person_side();
                 let near = if (rim(0.0) - rim(0.5)).dot(side) > 0.0 {
@@ -185,6 +188,7 @@ impl Stage {
         };
         shapes.clear(origin);
         shapes.balloon(&self.world);
+        shapes.hoop(&self.world);
         shapes.tether(&self.world);
         shapes.payload(&self.world);
         shapes.person(self.feet, self.facing, self.hands());

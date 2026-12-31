@@ -1,7 +1,5 @@
-//! The balloon's film as a triangle mesh: a sphere whose bottom is a short, wide neck.
-//!
-//! The neck film is wide enough to be held open while filling, and is gathered when tied. With
-//! the neck gathered, the full balloon is a sphere.
+//! The balloon's film as a triangle mesh: a sphere with a round opening at the bottom, where the
+//! hoop is.
 
 use crate::params::Params;
 use glam::DVec3;
@@ -31,8 +29,6 @@ pub struct Envelope {
     /// Imaginary lid over the mouth. Makes the surface closed so it has a volume.
     pub lid: Vec<[u32; 3]>,
     pub edges: Vec<Edge>,
-    /// Edges around the mouth, by index into `edges`. These shrink when it is tied.
-    pub mouth_edges: std::ops::Range<usize>,
     /// Pairs two apart, used to keep folds from being sharper than the mesh can show.
     pub fold_pairs: Vec<Edge>,
     pub film_area_per_point_m2: Vec<f64>,
@@ -52,7 +48,7 @@ pub fn mouth_points() -> std::ops::Range<usize> {
 impl Envelope {
     pub fn new(p: &Params) -> Self {
         let r = 0.5 * p.diameter_m;
-        let mouth_angle = std::f64::consts::PI - (p.tied_radius_m() / r).asin();
+        let mouth_angle = std::f64::consts::PI - (p.hoop_radius_m() / r).asin();
         let mut full_shape = vec![DVec3::Z * r];
         for ring in 0..RINGS {
             let theta = mouth_angle * (ring + 1) as f64 / RINGS as f64;
@@ -87,29 +83,11 @@ impl Envelope {
             .map(|s| [point(rim, 0), point(rim, s + 1), point(rim, s)])
             .collect::<Vec<_>>();
 
-        // How much wider the film is than the gathered shape at each point: 1 except in the neck.
-        let widening = |i: u32| {
-            let q = full_shape[i as usize];
-            let radius = q.truncate().length();
-            if q.z < 0.0 && radius < p.mouth_radius_m() {
-                p.mouth_radius_m() / radius
-            } else {
-                1.0
-            }
-        };
-        let edge = |a: u32, b: u32, stiffness: f64| {
-            let (pa, pb) = (full_shape[a as usize], full_shape[b as usize]);
-            // Split into the part around the ring and the part along the balloon.
-            let (ra, rb) = (pa.truncate().length(), pb.truncate().length());
-            let along = (pa.z - pb.z).hypot(ra - rb);
-            let around = (pa.distance_squared(pb) - along * along).max(0.0).sqrt();
-            let rest_m = along.hypot(around * 0.5 * (widening(a) + widening(b)));
-            Edge {
-                a,
-                b,
-                rest_m,
-                compliance: 1.0 / stiffness,
-            }
+        let edge = |a: u32, b: u32, stiffness: f64| Edge {
+            a,
+            b,
+            rest_m: full_shape[a as usize].distance(full_shape[b as usize]),
+            compliance: 1.0 / stiffness,
         };
         let mut edges = Vec::new();
         for s in 0..SEGMENTS {
@@ -137,10 +115,7 @@ impl Envelope {
                 ));
             }
         }
-        let mouth_start = edges.len();
-        edges.extend(
-            (0..SEGMENTS).map(|s| edge(point(rim, s), point(rim, s + 1), p.film_stiffness_n_m)),
-        );
+        // None around the mouth itself: the hoop keeps those points in place.
 
         let mut fold_pairs = Vec::new();
         for s in 0..SEGMENTS {
@@ -149,8 +124,7 @@ impl Envelope {
                 if ring + 2 < RINGS {
                     fold_pairs.push(edge(point(ring, s), point(ring + 2, s), FOLD_STIFFNESS_N_M));
                 }
-                // Not around the neck, which has to gather when it is tied.
-                if ring + 5 < RINGS {
+                if ring + 1 < RINGS {
                     fold_pairs.push(edge(point(ring, s), point(ring, s + 2), FOLD_STIFFNESS_N_M));
                 }
             }
@@ -165,7 +139,6 @@ impl Envelope {
         let film_area_m2 = film_area_per_point_m2.iter().sum();
         let full_volume_m3 = volume(&full_shape, film.iter().chain(&lid));
         Self {
-            mouth_edges: mouth_start..edges.len(),
             full_shape,
             film,
             lid,

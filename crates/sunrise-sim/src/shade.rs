@@ -60,7 +60,9 @@ mod tests {
         let r = 0.5 * p.diameter_m;
         let pi = std::f64::consts::PI;
         assert!((e.full_volume_m3 / (4.0 / 3.0 * pi * r.powi(3)) - 1.0).abs() < 0.015);
-        assert!((e.film_area_m2 / (4.0 * pi * r * r) - 1.0).abs() < 0.01);
+        // The hoop's opening takes a small cap off the sphere.
+        let cap = 2.0 * pi * r * (r - (r * r - p.hoop_radius_m().powi(2)).sqrt());
+        assert!((e.film_area_m2 / (4.0 * pi * r * r - cap) - 1.0).abs() < 0.01);
         for sun in [DVec3::Z, DVec3::X, DVec3::new(0.3, -0.5, 0.7)] {
             let area = shadow_area(&e.full_shape, &e.film, sun);
             assert!(

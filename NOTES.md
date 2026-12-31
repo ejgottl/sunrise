@@ -37,8 +37,7 @@ Seen in his launch photos and in a
 
 - The film is clear, dusted with charcoal on a white tarp. It ends up grey and
   slightly see-through, with dark tape on the seams.
-- **The mouth is never tied.** It stays open, held round by the hoop. The
-  simulator still ties a neck.
+- **The mouth is never tied.** It stays open, held round by the hoop.
 - Below it hang three cords, a small white tracker, an orange parachute, and a
   light blue cooler with the instruments. The 360° camera hangs beside the cooler.
 - The film is still wrinkled at lift-off, so it is not full. The simulator starts
@@ -92,8 +91,6 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
 - `wasm-opt`, if the 3.9 MB web page is too big.
 - `wasm-bindgen-futures`, to replace about 30 lines in
   `crates/sunrise-app/src/web.rs`. Already in the build through `eframe`.
-- **Open mouth.** Replace the tied neck with a hoop that has its own weight, and let
-  air out through it.
 - Start less full, once the builder says how full it is.
 - Lower air pressure for high places. Air at 1,600 m is about 17 % thinner, which
   means 17 % less lift.
@@ -105,9 +102,15 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
 - The film is a cloth of 1,121 points that resists stretching but not folding.
 - The air inside has one temperature, one mass and one volume. The film has its
   own temperature.
-- Air is scooped in through the open neck in sweeps. The neck is then tied, and
+- Air is scooped in with the hoop in sweeps. On each swing back the hoop tips over,
+  which folds the film shut behind it. The hoop is then set down on the grass, and
   the box is held down until there is 5 % more lift than weight. "Let go now"
   overrides that.
+- The mouth stays open. The pressure there is the same inside and outside, so warm
+  air pushes the film out above the mouth and lets it sag below. Air passes through
+  the hoop as through any sharp-edged opening, driven by the pressure left over and
+  by wind blowing in. The air that comes in is mixed with the rest at once.
+- The hoop is a rigid ring with its own weight. Three cords join it to the line.
 - Heat formulas come from EarthSHAB, the solar balloon model Eric's friend uses
   (<https://github.com/tkschuler/EarthSHAB>). One difference: cooling by wind
   uses Whitaker's sphere formula, well past the wind speeds it was published for.
@@ -115,13 +118,19 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
   It is included as inertia.
 - Wind is steady and slower near the ground.
 
-Left out: turbulence, sunlight from the sky and grass, humidity, film touching
+Left out: turbulence, warm and cold air passing each other in a tilted mouth, cooler
+air collecting at the bottom, sunlight from the sky and grass, humidity, film touching
 itself, and changes with altitude. The launch ends at 80 m.
 
 ## Accuracy
 
 Doubling the motion steps changes the height and climb speed after release by less
-than 1 %. With size, wind and warmth varied, the film stretches by at most about 5 %.
+than 1 %.
+
+In ten launches, 1.5 to 8 m across and in winds of 1 to 8 m/s, the film stretched by at
+most 6.5 % once the balloon stood on its own. While it is being filled, the swinging hoop
+tugs harder for moments: up to 9 % at the starting settings, 19 % for the full-size ones in
+strong wind, and 33 % for the smallest. That affects how it looks, not when it lifts off.
 
 The balloon's climb is close to the one in the video. The time until lift-off has
 not been compared with a real launch, or with EarthSHAB itself.
@@ -134,15 +143,15 @@ All in `Params::assumed_launch()` in `crates/sunrise-sim/src/params.rs`.
 |---|---|---|
 | Diameter | 5.8 m | The builder |
 | Payload with box | 2 kg | The builder |
-| Film | 18.9 g/m² | The builder's 2 kg, spread evenly |
+| Film | 15.1 g/m² | The builder's 2 kg without the hoop, spread evenly |
 | Cord down to the box | 6 m | The video |
 | Absorbs sunlight | 93 % | EarthSHAB |
-| Mouth, open | 1.16 m across | Guess |
+| Hoop | 1 m across, 0.4 kg | Guess: a common hula hoop. Both scale with the balloon |
 | Filled by hand to | 90 % | Guess |
 | Air outside | 15 °C, at sea level | Guess |
 | Sun | 45° high, south-southeast | Guess |
 
-With these, 1000 W/m² of sun and a 1 m/s wind, it lifts off after about seven
+With these, 1000 W/m² of sun and a 1 m/s wind, it lifts off after almost eight
 minutes, with the air inside 11 °C warmer than outside.
 
 ## Open questions
