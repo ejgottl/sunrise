@@ -840,8 +840,18 @@ mod tests {
         }
     }
 
-    /// Filled, tied and held, with the air inside `extra_k` warmer than outside.
+    /// Filled, tied and held, with the air inside `extra_k` warmer than outside. Scoops twice as
+    /// fast as usual, only to spend less time on it.
     fn ready(params: Params, controls: &Controls, extra_k: f64) -> World {
+        let scoop_period_s = 0.5 * params.scoop_period_s;
+        let params = Params {
+            scoop_period_s,
+            ..params
+        };
+        filled(params, controls, extra_k)
+    }
+
+    fn filled(params: Params, controls: &Controls, extra_k: f64) -> World {
         let mut world = World::new(params, controls);
         while world.phase != Phase::Heating {
             world.step(controls);
@@ -901,7 +911,7 @@ mod tests {
 
     #[test]
     fn filling_stops_at_the_chosen_amount_and_keeps_the_air() {
-        let mut world = ready(Params::assumed_launch(), &calm(), 0.0);
+        let mut world = filled(Params::assumed_launch(), &calm(), 0.0);
         let full = world.envelope.full_volume_m3;
         assert!(
             (world.volume_m3 / full - 0.9).abs() < 0.02,
@@ -1048,7 +1058,6 @@ mod tests {
         let climb = |substeps| {
             let params = Params {
                 substeps,
-                scoop_period_s: 0.8, // only to spend less time filling
                 ..Params::assumed_launch()
             };
             let mut world = ready(params, &calm(), warm());

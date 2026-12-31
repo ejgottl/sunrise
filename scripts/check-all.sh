@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 # Every check, then the site in dist/. Publishing requires this to have passed: dist.sha256 records
 # exactly what did. The two parts build for different targets, so they run side by side.
+# check.yml runs `native` and `web` on two machines, and only publishes if both pass.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
+parts=(native web)
+if [[ -n "${GITHUB_ACTIONS:-}" && "${1:-}" =~ ^(native|web)$ ]]; then
+    parts=("$1")
+elif [[ $# -gt 0 ]]; then
+    echo "usage: scripts/check-all.sh (no options)" >&2
+    exit 2
+fi
 rm -f dist.sha256
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
@@ -19,12 +27,12 @@ web() {
 }
 
 declare -A jobs
-for part in native web; do
+for part in "${parts[@]}"; do
     "$part" >"$logs/$part" 2>&1 &
     jobs[$part]=$!
 done
 failed=0
-for part in native web; do
+for part in "${parts[@]}"; do
     if wait "${jobs[$part]}"; then
         echo "ok    $part"
         grep -E '^(test result: .* [1-9][0-9]* passed|dist/ is ready)' "$logs/$part"
@@ -35,5 +43,7 @@ for part in native web; do
     fi
 done
 ((failed)) && exit 1
-scripts/dist-digest.sh >dist.sha256 || exit 1
-echo "All checks passed. dist/ is $(cat dist.sha256)"
+if [[ " ${parts[*]} " == *" web "* ]]; then
+    scripts/dist-digest.sh >dist.sha256 || exit 1
+    echo "Checks passed. dist/ is $(cat dist.sha256)"
+fi
