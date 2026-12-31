@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/sunrise-sim", "crates/sunrise-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+homepage = "https://sunrise.lumarestic.com"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+eframe = "0.38.1"
+glam = "0.34"
+# Must equal the version of the installed `wasm-bindgen` command.
+wasm-bindgen = "=0.2.130"
+
+sunrise-sim = { path = "crates/sunrise-sim" }
+
+# The cloth solver is far too slow for real time without optimization.
+[profile.dev.package.sunrise-sim]
+opt-level = 3
+[profile.dev.package.glam]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -1,0 +1,10 @@
+[package]
+name = "sunrise-sim"
+description = "Physics of a solar balloon launch: cloth, air, heat and payload. No graphics."
+version.workspace = true
+edition.workspace = true
+homepage.workspace = true
+license.workspace = true
+
+[dependencies]
+glam.workspace = true

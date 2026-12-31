@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sunrise: a solar balloon launch simulator</title>
+<meta name="description" content="Fill a balloon with air, let the sun warm it, and watch it float away. A real-time simulator that runs in your browser.">
+<meta property="og:title" content="sunrise: launch a balloon with sunlight">
+<meta property="og:description" content="Fill a balloon with air, let the sun warm it, and watch it float away.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="@SITE_URL@/">
+<meta property="og:image" content="@SITE_URL@/images/preview.jpg">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+</head>
+<body>
+<header class="sky">
+  <div class="wrap">
+    <p class="name">sunrise</p>
+    <h1>Launch a balloon with sunlight</h1>
+    <p class="lead">A solar balloon is a big, light, dark bag of air. The sun warms the air inside until the whole thing floats away. Here you can watch a launch, change the weather, and see whether it still flies.</p>
+    <p class="actions"><a class="button" href="/app/">Open the simulator</a> <a href="/app/" download="solar-balloon-launch.html">Download it to use offline</a></p>
+  </div>
+  <img class="field" src="/images/launch.webp" width="2560" height="1440" alt="A simulated launch: a big grey balloon lifts a small blue box off a grassy field, with a person in a straw hat beside it.">
+</header>
+
+<main>
+  <section class="wrap">
+    <h2>How a launch goes</h2>
+    <p class="intro">These pictures are from the simulator: a 5.8 m balloon carrying 2 kg of instruments, in full sun and a light breeze.</p>
+    <ol class="steps">
+      <li>
+        <img src="/images/step-1.webp" width="880" height="660" loading="lazy" alt="A person holds the mouth of a nearly flat grey balloon open on the grass.">
+        <h3><time>0:20</time> Scoop in air</h3>
+        <p>Sweeping the open mouth through the air fills the balloon in about three minutes.</p>
+      </li>
+      <li>
+        <img src="/images/step-2.webp" width="880" height="660" loading="lazy" alt="The full balloon rises off the grass on a cord tied to a small blue box.">
+        <h3><time>3:05</time> Close it</h3>
+        <p>The air inside is 6 °C warmer than outside. The balloon holds itself up, but nothing more.</p>
+      </li>
+      <li>
+        <img src="/images/step-3.webp" width="880" height="660" loading="lazy" alt="The balloon pulls on its cord, higher above the grass.">
+        <h3><time>5:00</time> Wait for the sun</h3>
+        <p>At 9 °C warmer it pulls on its cord, but it can’t lift the box yet.</p>
+      </li>
+      <li>
+        <img src="/images/step-4.webp" width="880" height="660" loading="lazy" alt="The balloon rises with an orange parachute and the blue box hanging below it.">
+        <h3><time>7:06</time> Let go</h3>
+        <p>At 11 °C warmer there is more lift than weight, and the box leaves the ground.</p>
+      </li>
+    </ol>
+  </section>
+
+  <section class="try">
+    <div class="wrap">
+      <h2>Guess first, then try it</h2>
+      <p class="intro">With the starting settings, the balloon lifts off after about seven minutes. Change one thing and start again. The speed buttons shorten the wait.</p>
+      <details><summary>Turn the sunlight down from 1000 to 800 W/m².</summary><p>It still flies, but only after almost 12 minutes.</p></details>
+      <details><summary>Turn it down to 600 W/m².</summary><p>It’s still on the ground after 20 minutes. The film loses heat almost as fast as the sun supplies it.</p></details>
+      <details><summary>Raise the wind from 1 to 5 m/s.</summary><p>Lift-off takes about 11 minutes, because the wind cools the film.</p></details>
+      <details><summary>Double the weight of the box, to 4 kg.</summary><p>It flies after about 17 minutes. The air has to get 17 °C warmer than outside, not 11 °C.</p></details>
+      <details><summary>Use a smaller balloon, 4 m across, with the same 2 kg.</summary><p>It’s still on the ground after 20 minutes. It holds only a third as much air, so it has far less lift.</p></details>
+    </div>
+  </section>
+
+  <section class="wrap">
+    <h2>What’s behind it</h2>
+    <p>The balloon is a sheet of simulated film that folds, fills and tugs on its cord. The air inside has a temperature and a weight, so lift comes from the physics and isn’t scripted. The heating follows <a href="https://github.com/tkschuler/EarthSHAB">EarthSHAB</a>, a model used to plan real solar balloon flights.</p>
+    <p><strong>Use it to learn, not to plan a flight.</strong> The size and weights come from balloons that schools have really launched, but the times haven’t been checked against one. Those balloons also fly with the bottom open, while this one is closed. It leaves out gusts and humidity, and it stops 80 m up.</p>
+    <p>It needs a recent version of Chrome, Edge, Firefox or Safari. A computer works better than a phone.</p>
+    <p class="actions"><a class="button" href="/app/">Open the simulator</a></p>
+  </section>
+</main>
+
+<footer class="wrap"><p>sunrise @VERSION@</p></footer>
+</body>
+</html>

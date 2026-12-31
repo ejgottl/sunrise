@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Solar balloon launch</title>
+<link rel="icon" href="data:image/svg+xml,@ICON@">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #9fb9d3; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; outline: none; touch-action: none; }
+  #message { position: fixed; inset: 0; display: grid; place-content: center; padding: 2rem;
+             font: 1.1rem/1.5 system-ui, sans-serif; color: #14222f; text-align: center; }
+  #message[hidden] { display: none; }
+</style>
+</head>
+<body>
+<canvas id="field" aria-label="Solar balloon launch simulator"></canvas>
+<div id="message" role="status">Loading the simulator…</div>
+<script type="application/octet-stream" id="program">@PROGRAM@</script>
+<script type="module">
+@GLUE@
+
+const message = document.getElementById("message");
+function fail(error) {
+  console.error(error);
+  message.hidden = false;
+  message.textContent = "The simulator could not start. It needs a recent version of Chrome, Edge, Firefox or Safari with graphics acceleration turned on.";
+}
+try {
+  const packed = Uint8Array.from(atob(document.getElementById("program").textContent), c => c.charCodeAt(0));
+  const unpacked = new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"));
+  await __wbg_init({ module_or_path: new Response(unpacked, { headers: { "Content-Type": "application/wasm" } }) });
+  start(document.getElementById("field"), error => error ? fail(error) : (message.hidden = true));
+} catch (error) {
+  fail(error);
+}
+</script>
+</body>
+</html>

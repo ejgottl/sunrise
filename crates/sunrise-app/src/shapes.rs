@@ -1,0 +1,313 @@
+//! Turns the state of the launch into triangles.
+
+use glam::{DVec3, Vec3, Vec4};
+use sunrise_sim::envelope::{RINGS, SEGMENTS, point};
+use sunrise_sim::{Controls, Phase, World, world::wind_at};
+
+/// Position, normal, color, gloss.
+pub const FLOATS_PER_VERTEX: usize = 10;
+
+// Colors follow photos of a real one: clear film dusted with charcoal, dark tape on the seams,
+// a light blue cooler, and an orange parachute.
+const FILM: Vec4 = Vec4::new(0.095, 0.10, 0.112, 0.9);
+const SEAM: Vec4 = Vec4::new(0.02, 0.02, 0.022, 0.2);
+const PARACHUTE: Vec4 = Vec4::new(0.90, 0.13, 0.02, 0.1);
+const STRING: Vec4 = Vec4::new(0.75, 0.68, 0.5, 0.0);
+const FOAM: Vec4 = Vec4::new(0.10, 0.48, 0.68, 0.1);
+const FOAM_LID: Vec4 = Vec4::new(0.16, 0.58, 0.78, 0.1);
+const CAMERA: Vec4 = Vec4::new(0.03, 0.03, 0.035, 1.0);
+const SKIN: Vec4 = Vec4::new(0.62, 0.42, 0.30, 0.05);
+const SHIRT: Vec4 = Vec4::new(0.10, 0.28, 0.55, 0.0);
+const TROUSERS: Vec4 = Vec4::new(0.16, 0.15, 0.13, 0.0);
+const HAT: Vec4 = Vec4::new(0.70, 0.56, 0.30, 0.0);
+const SOCK: Vec4 = Vec4::new(0.95, 0.30, 0.05, 0.0);
+const SOCK_WHITE: Vec4 = Vec4::new(0.92, 0.92, 0.92, 0.0);
+const POLE: Vec4 = Vec4::new(0.6, 0.6, 0.62, 0.3);
+
+/// Gores of the balloon, joined by visible seams.
+const SEAMS: usize = 5;
+
+#[derive(Default)]
+pub struct Shapes {
+    pub vertices: Vec<f32>,
+    pub indices: Vec<u32>,
+    pub origin: DVec3,
+}
+
+impl Shapes {
+    pub fn clear(&mut self, origin: DVec3) {
+        self.vertices.clear();
+        self.indices.clear();
+        self.origin = origin;
+    }
+
+    fn next(&self) -> u32 {
+        (self.vertices.len() / FLOATS_PER_VERTEX) as u32
+    }
+
+    fn local(&self, p: DVec3) -> Vec3 {
+        (p - self.origin).as_vec3()
+    }
+
+    fn vertex(&mut self, p: Vec3, n: Vec3, color: Vec4) {
+        self.vertices.extend([
+            p.x, p.y, p.z, n.x, n.y, n.z, color.x, color.y, color.z, color.w,
+        ]);
+    }
+
+    /// A tube along a path, with a radius at each point.
+    fn tube(&mut self, path: &[(Vec3, f32)], sides: u32, color: impl Fn(usize) -> Vec4) {
+        let start = self.next();
+        let mut across = Vec3::ZERO;
+        for (i, &(p, radius)) in path.iter().enumerate() {
+            let before = path[i.saturating_sub(1)].0;
+            let after = path[(i + 1).min(path.len() - 1)].0;
+            let along = (after - before).normalize_or(Vec3::Z);
+            // Carry the frame along the path so the tube does not twist.
+            across = (across - along * across.dot(along))
+                .try_normalize()
+                .unwrap_or(along.any_orthonormal_vector());
+            let up = along.cross(across);
+            for s in 0..sides {
+                let (sin, cos) = (std::f32::consts::TAU * s as f32 / sides as f32).sin_cos();
+                let n = across * cos + up * sin;
+                self.vertex(p + n * radius, n, color(i));
+            }
+        }
+        for i in 0..path.len() as u32 - 1 {
+            for s in 0..sides {
+                let [a, b] = [start + i * sides + s, start + i * sides + (s + 1) % sides];
+                self.indices
+                    .extend([a, b, a + sides, b, b + sides, a + sides]);
+            }
+        }
+    }
+
+    /// A rod with round ends.
+    fn capsule(&mut self, a: Vec3, b: Vec3, ra: f32, rb: f32, color: Vec4) {
+        let along = (b - a).normalize_or(Vec3::Z);
+        let mut path = Vec::new();
+        for i in 0..5 {
+            let t = i as f32 / 4.0 * std::f32::consts::FRAC_PI_2;
+            path.push((a - along * ra * t.cos(), (ra * t.sin()).max(1e-4)));
+        }
+        for i in 0..5 {
+            let t = i as f32 / 4.0 * std::f32::consts::FRAC_PI_2;
+            path.push((b + along * rb * t.sin(), (rb * t.cos()).max(1e-4)));
+        }
+        self.tube(&path, 12, |_| color);
+    }
+
+    /// A block from its eight corners, numbered with one bit per axis.
+    fn block(&mut self, c: [Vec3; 8], color: Vec4) {
+        let middle = c.iter().sum::<Vec3>() / 8.0;
+        for f in [
+            [0, 1, 3, 2],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 3, 7, 6],
+            [0, 2, 6, 4],
+            [1, 3, 7, 5],
+        ] {
+            let p = f.map(|i: usize| c[i]);
+            let mut n = (p[1] - p[0]).cross(p[3] - p[0]).normalize_or(Vec3::Z);
+            if n.dot(p[0] - middle) < 0.0 {
+                n = -n;
+            }
+            let i = self.next();
+            p.iter().for_each(|&q| self.vertex(q, n, color));
+            self.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+        }
+    }
+
+    pub fn balloon(&mut self, world: &World) {
+        let points: Vec<Vec3> = world.film_points().iter().map(|&p| self.local(p)).collect();
+        let mut normals = vec![Vec3::ZERO; points.len()];
+        let film = &world.envelope().film;
+        for t in film {
+            let [a, b, c] = t.map(|i| points[i as usize]);
+            let n = (b - a).cross(c - a);
+            t.iter().for_each(|&i| normals[i as usize] += n);
+        }
+        let start = self.next();
+        for (&p, n) in points.iter().zip(&normals) {
+            self.vertex(p, n.normalize_or(Vec3::Z), FILM);
+        }
+        self.indices
+            .extend(film.iter().flatten().map(|i| start + i));
+
+        for seam in 0..SEAMS {
+            let s = seam * SEGMENTS / SEAMS;
+            let path: Vec<_> = std::iter::once(0)
+                .chain((0..RINGS).map(|ring| point(ring, s)))
+                .map(|i| {
+                    (
+                        points[i as usize] + normals[i as usize].normalize_or(Vec3::Z) * 0.001,
+                        0.014,
+                    )
+                })
+                .collect();
+            self.tube(&path, 5, |_| SEAM);
+        }
+    }
+
+    pub fn tether(&mut self, world: &World) {
+        let path: Vec<_> = world
+            .tether_points()
+            .iter()
+            .map(|&p| (self.local(p), 0.005))
+            .collect();
+        self.tube(&path, 5, |_| STRING);
+        // The folded parachute hangs in the line, about a third of the way down.
+        let (top, bottom) = (path[2].0, path[4].0);
+        let folds = [0.0, 0.03, 0.09, 0.11, 0.08, 0.02, 0.0];
+        let chute: Vec<_> = folds
+            .iter()
+            .enumerate()
+            .map(|(i, &r)| (top.lerp(bottom, i as f32 / 6.0), r + 0.001))
+            .collect();
+        self.tube(&chute, 10, |_| PARACHUTE);
+        let end = path[path.len() - 1].0;
+        for corner in &world.box_corners()[4..] {
+            let c = self.local(*corner);
+            self.tube(&[(end, 0.004), (c, 0.004)], 5, |_| STRING);
+        }
+        let neck = path[0].0;
+        if !matches!(world.readout().phase, Phase::Filling | Phase::Tying) {
+            self.capsule(neck, path[1].0.lerp(neck, 0.7), 0.028, 0.02, SEAM);
+        }
+    }
+
+    pub fn payload(&mut self, world: &World) {
+        let c: Vec<Vec3> = world.box_corners().iter().map(|&p| self.local(p)).collect();
+        let middle = c.iter().sum::<Vec3>() / 8.0;
+        // Between two heights in the box, widened a little.
+        let slab = |lo: f32, hi: f32, widen: f32| {
+            std::array::from_fn(|i| {
+                let (bottom, top) = (c[i & 3], c[i | 4]);
+                let axis = middle + (top - bottom) * (if i & 4 != 0 { hi } else { lo } - 0.5);
+                let side = (bottom + top) * 0.5 - middle;
+                axis + side * widen
+            })
+        };
+        self.block(slab(0.0, 0.76, 0.96), FOAM);
+        self.block(slab(0.76, 1.0, 1.04), FOAM_LID);
+        // The 360-degree camera, on a short stalk at the side.
+        let side = (c[1] - c[0]).normalize_or(Vec3::X);
+        let up = (c[4] - c[0]).normalize_or(Vec3::Z);
+        let foot = middle + side * (c[1] - c[0]).length() * 0.5;
+        self.capsule(foot, foot + side * 0.07, 0.008, 0.008, POLE);
+        self.capsule(
+            foot + side * 0.09 - up * 0.02,
+            foot + side * 0.09 + up * 0.035,
+            0.018,
+            0.018,
+            CAMERA,
+        );
+    }
+
+    /// The person launching the balloon. `hands` are world positions to reach for.
+    pub fn person(&mut self, feet: DVec3, facing: DVec3, hands: [Option<DVec3>; 2]) {
+        let feet = self.local(feet);
+        let front = facing.as_vec3().normalize_or(Vec3::X);
+        let left = Vec3::Z.cross(front);
+        let at = |f: f32, l: f32, z: f32| feet + front * f + left * l + Vec3::Z * z;
+        for s in [-1.0, 1.0] {
+            self.capsule(
+                at(0.0, 0.09 * s, 0.84),
+                at(0.02, 0.11 * s, 0.45),
+                0.085,
+                0.06,
+                TROUSERS,
+            );
+            self.capsule(
+                at(0.02, 0.11 * s, 0.45),
+                at(-0.01, 0.12 * s, 0.05),
+                0.06,
+                0.05,
+                TROUSERS,
+            );
+            self.capsule(
+                at(-0.02, 0.12 * s, 0.03),
+                at(0.13, 0.13 * s, 0.02),
+                0.045,
+                0.04,
+                CAMERA,
+            );
+        }
+        self.capsule(
+            at(0.0, -0.05, 0.93),
+            at(0.0, 0.05, 0.93),
+            0.13,
+            0.13,
+            TROUSERS,
+        );
+        self.capsule(at(0.0, 0.0, 1.06), at(0.01, 0.0, 1.30), 0.15, 0.165, SHIRT);
+        self.capsule(at(0.0, -0.13, 1.36), at(0.0, 0.13, 1.36), 0.08, 0.08, SHIRT);
+        self.capsule(at(0.01, 0.0, 1.42), at(0.02, 0.0, 1.54), 0.055, 0.05, SKIN);
+        self.capsule(at(0.03, 0.0, 1.62), at(0.03, 0.0, 1.67), 0.095, 0.095, SKIN);
+        let brim = [
+            (at(0.03, 0.0, 1.70), 0.001),
+            (at(0.03, 0.0, 1.70), 0.2),
+            (at(0.03, 0.0, 1.715), 0.2),
+        ];
+        self.tube(&brim, 20, |_| HAT);
+        let crown = [
+            (at(0.03, 0.0, 1.715), 0.2),
+            (at(0.03, 0.0, 1.72), 0.115),
+            (at(0.03, 0.0, 1.81), 0.095),
+            (at(0.03, 0.0, 1.83), 0.001),
+        ];
+        self.tube(&crown, 20, |_| HAT);
+
+        for (hand, s) in hands.into_iter().zip([-1.0, 1.0]) {
+            const ARM: f32 = 0.31; // upper arm, and also forearm with hand
+            let shoulder = at(0.0, 0.2 * s, 1.36);
+            let resting = at(0.06, 0.27 * s, 0.80);
+            let target = hand.map_or(resting, |h| self.local(h));
+            let reach = target - shoulder;
+            let distance = reach.length().clamp(0.1, 1.98 * ARM);
+            let direction = reach.normalize_or(-Vec3::Z);
+            let hand = shoulder + direction * distance;
+            // The elbow drops below the line from shoulder to hand.
+            let droop = (ARM * ARM - 0.25 * distance * distance).max(0.0).sqrt();
+            let down = (-Vec3::Z + left * s * 0.5 - front * 0.3)
+                .reject_from_normalized(direction)
+                .normalize_or(-front);
+            let elbow = shoulder + direction * 0.5 * distance + down * droop;
+            self.capsule(shoulder, elbow, 0.055, 0.045, SHIRT);
+            self.capsule(elbow, hand, 0.04, 0.035, SKIN);
+            self.capsule(hand, hand + direction * 0.03, 0.045, 0.035, SKIN);
+        }
+    }
+
+    /// Points away from the wind, and hangs down when there is little.
+    pub fn windsock(&mut self, foot: DVec3, controls: &Controls, time_s: f64) {
+        const HEIGHT: f64 = 2.6;
+        let top = foot + DVec3::Z * HEIGHT;
+        self.tube(
+            &[(self.local(foot), 0.02), (self.local(top), 0.015)],
+            8,
+            |_| POLE,
+        );
+        let wind = wind_at(controls, HEIGHT).as_vec3();
+        let speed = wind.length();
+        let level = speed * speed / (speed * speed + 9.0);
+        let heading = wind.normalize_or(Vec3::X);
+        let droop = std::f32::consts::FRAC_PI_2 * (1.0 - level);
+        let mut p = self.local(top) + heading * 0.02;
+        let mut path = Vec::new();
+        for i in 0..=10 {
+            let t = i as f32 / 10.0;
+            path.push((p, 0.13 - 0.06 * t));
+            let flap = 0.12 * level * t * ((time_s as f32) * (3.0 + speed) - 5.0 * t).sin();
+            let angle = droop * (0.75 + 0.25 * t) + flap;
+            p += (heading * angle.cos() - Vec3::Z * angle.sin()) * 0.085;
+        }
+        self.tube(
+            &path,
+            16,
+            |i| if (i / 2) % 2 == 0 { SOCK } else { SOCK_WHITE },
+        );
+    }
+}

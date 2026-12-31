@@ -1,0 +1,241 @@
+struct Globals {
+    view_proj: mat4x4<f32>,
+    inv_view_proj: mat4x4<f32>,
+    sun_view_proj: mat4x4<f32>,
+    // Camera position relative to the scene origin.
+    eye: vec4<f32>,
+    // xyz towards the sun, w = brightness from 0 to 1.
+    sun: vec4<f32>,
+    // xy wind in m/s, z = time in s, w = shadow map texel size in m.
+    wind: vec4<f32>,
+    // Scene origin in the world, wrapped so the grass pattern stays precise.
+    origin: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(1) @binding(0) var shadow_map: texture_depth_2d;
+@group(1) @binding(1) var shadow_sampler: sampler_comparison;
+
+fn hash(p: vec2<f32>) -> f32 {
+    var q = fract(vec3<f32>(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+fn noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+               mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+
+fn sky_color(dir: vec3<f32>) -> vec3<f32> {
+    let up = max(dir.z, 0.0);
+    let zenith = vec3(0.10, 0.27, 0.62);
+    let horizon = vec3(0.56, 0.72, 0.90);
+    var c = mix(horizon, zenith, pow(up, 0.45));
+    // Overcast when there is little sunlight.
+    let gray = vec3(0.55, 0.59, 0.64) * (0.85 + 0.25 * up);
+    c = mix(gray, c, smoothstep(0.05, 0.75, g.sun.w));
+    let s = max(dot(dir, g.sun.xyz), 0.0);
+    c += g.sun.w * (vec3(1.0, 0.85, 0.6) * pow(s, 24.0) * 0.18 + vec3(1.0, 0.95, 0.85) * smoothstep(0.9994, 0.9998, s) * 4.0);
+    return c;
+}
+
+fn sunlit(world: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let p = g.sun_view_proj * vec4(world + normal * (g.wind.w * 2.0), 1.0);
+    let uv = p.xy * vec2(0.5, -0.5) + 0.5;
+    var sum = 0.0;
+    let texel = 1.0 / vec2<f32>(textureDimensions(shadow_map));
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2(f32(x), f32(y)) * texel, p.z - 0.0008);
+        }
+    }
+    let inside = all(uv > vec2(0.0)) && all(uv < vec2(1.0)) && p.z < 1.0;
+    return select(1.0, sum / 9.0, inside);
+}
+
+fn tone(c: vec3<f32>) -> vec4<f32> {
+    // Filmic curve (Narkowicz ACES fit), then gamma: the target stores display values.
+    let x = c * 0.85;
+    let m = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3(0.0), vec3(1.0));
+    return vec4(pow(m, vec3(1.0 / 2.2)), 1.0);
+}
+
+fn haze(c: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    let v = world - g.eye.xyz;
+    let d = length(v);
+    // Far grass fades into the line of trees at the edge of the field.
+    let brightness = 0.45 + 0.55 * g.sun.w;
+    return mix(c, vec3(0.20, 0.31, 0.19) * brightness, 1.0 - exp(-d / 330.0));
+}
+
+fn lit(albedo: vec3<f32>, normal: vec3<f32>, world: vec3<f32>, shade: f32) -> vec3<f32> {
+    let direct = vec3(1.0, 0.94, 0.82) * 2.3 * g.sun.w * max(dot(normal, g.sun.xyz), 0.0) * shade;
+    let sky = mix(vec3(0.20, 0.24, 0.14), vec3(0.50, 0.60, 0.74), 0.5 + 0.5 * normal.z);
+    return albedo * (direct + sky * (0.55 + 0.35 * g.sun.w));
+}
+
+// ---- Sky ----
+
+struct SkyOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) ndc: vec2<f32>,
+};
+
+@vertex
+fn vs_sky(@builtin(vertex_index) i: u32) -> SkyOut {
+    let p = vec2(f32(i32(i & 1u) * 4 - 1), f32(i32(i >> 1u) * 4 - 1));
+    return SkyOut(vec4(p, 1.0, 1.0), p);
+}
+
+@fragment
+fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
+    let far = g.inv_view_proj * vec4(in.ndc, 1.0, 1.0);
+    let dir = normalize(far.xyz / far.w - g.eye.xyz);
+    var c = sky_color(dir);
+    // A line of distant trees and hills, by compass direction.
+    let a = atan2(dir.y, dir.x);
+    let ring = vec2(cos(a), sin(a));
+    let hills = 0.022 + 0.030 * noise(ring * 3.0 + 7.0);
+    let trees = 0.010 + 0.012 * noise(ring * 26.0) + 0.006 * noise(ring * 110.0);
+    let edge = fwidth(dir.z) + 0.0005;
+    c = mix(c, vec3(0.34, 0.47, 0.56) * (0.45 + 0.55 * g.sun.w), (1.0 - smoothstep(hills - edge, hills + edge, dir.z)) * 0.75);
+    c = mix(c, vec3(0.15, 0.25, 0.15) * (0.45 + 0.55 * g.sun.w), (1.0 - smoothstep(trees - edge, trees + edge, dir.z)) * 0.85);
+    return tone(c);
+}
+
+// ---- Ground ----
+
+struct GroundOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+};
+
+@vertex
+fn vs_ground(@builtin(vertex_index) i: u32) -> GroundOut {
+    var corners = array<vec2<f32>, 6>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
+                                      vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
+    let p = vec3(corners[i] * 3000.0 + g.eye.xy, g.origin.w);
+    return GroundOut(g.view_proj * vec4(p, 1.0), p);
+}
+
+fn grass_color(p: vec2<f32>) -> vec3<f32> {
+    let patches = noise(p * 0.13) * 0.6 + noise(p * 0.55 + 11.0) * 0.4;
+    return mix(vec3(0.070, 0.130, 0.032), vec3(0.165, 0.205, 0.070), patches);
+}
+
+@fragment
+fn fs_ground(in: GroundOut) -> @location(0) vec4<f32> {
+    let p = in.world.xy + g.origin.xy;
+    let d = distance(in.world, g.eye.xyz);
+    var c = grass_color(p);
+    let fine = noise(p * 23.0) * 0.5 + noise(p * 71.0) * 0.5;
+    c *= mix(0.55 + 0.9 * fine, 1.0, smoothstep(6.0, 45.0, d));
+    c = lit(c, vec3(0.0, 0.0, 1.0), in.world, sunlit(in.world, vec3(0.0, 0.0, 1.0)));
+    return tone(haze(c, in.world));
+}
+
+// ---- Grass blades ----
+
+struct BladeOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) color: vec3<f32>,
+    @location(2) @interpolate(flat) root: vec3<f32>,
+};
+
+// Blades fill a square around the point the camera looks at, wrapping as it moves.
+@vertex
+fn vs_blade(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> BladeOut {
+    let extent = 26.0;
+    let seed = vec2(f32(n % 1024u), f32(n / 1024u));
+    let place = vec2(hash(seed + 0.17), hash(seed + 71.3)) * extent;
+    let local = fract((place - g.origin.xy) / extent) * extent - 0.5 * extent;
+    let p = local + g.origin.xy;
+    let r = hash(seed + 5.5);
+    let angle = r * 6.2831853;
+    let fade = 1.0 - smoothstep(0.36 * extent, 0.5 * extent, length(local));
+    let height = (0.045 + 0.075 * hash(seed + 9.1)) * fade;
+    let across = vec3(cos(angle), sin(angle), 0.0) * 0.0065;
+
+    let t = f32(v / 2u) * 0.5;
+    let sidestep = select(-1.0, 1.0, (v & 1u) == 1u) * (1.0 - t);
+    let speed = length(g.wind.xy);
+    let gust = 0.6 + 0.4 * sin(g.wind.z * (2.0 + 0.5 * speed) + dot(p, vec2(0.9, 0.6)) + r * 3.0);
+    let lean = g.wind.xy * 0.10 * gust + vec2(cos(angle + 1.6), sin(angle + 1.6)) * 0.45 * (r - 0.3);
+    let bend = lean / (1.0 + length(lean));
+    let root = vec3(local, g.origin.w);
+    let world = root + across * sidestep + height * vec3(bend * t * t, t);
+    let color = grass_color(p) * (0.55 + 1.1 * t) * (0.75 + 0.5 * hash(seed + 2.2));
+    return BladeOut(g.view_proj * vec4(world, 1.0), world, color, root);
+}
+
+@fragment
+fn fs_blade(in: BladeOut) -> @location(0) vec4<f32> {
+    let c = lit(in.color, vec3(0.0, 0.0, 1.0), in.world, sunlit(in.root + vec3(0.0, 0.0, 0.05), vec3(0.0, 0.0, 1.0)));
+    return tone(haze(c, in.world));
+}
+
+// ---- Everything that moves ----
+
+struct SolidOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    // rgb, and a = how glossy.
+    @location(2) color: vec4<f32>,
+};
+
+@vertex
+fn vs_solid(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) color: vec4<f32>) -> SolidOut {
+    return SolidOut(g.view_proj * vec4(position, 1.0), position, normal, color);
+}
+
+@vertex
+fn vs_shadow(@location(0) position: vec3<f32>) -> @builtin(position) vec4<f32> {
+    return g.sun_view_proj * vec4(position, 1.0);
+}
+
+@fragment
+fn fs_solid(in: SolidOut) -> @location(0) vec4<f32> {
+    let view = normalize(g.eye.xyz - in.world);
+    var n = normalize(in.normal);
+    // Thin film is seen from both sides.
+    n = select(-n, n, dot(n, view) >= 0.0);
+    let shade = sunlit(in.world, n);
+    var c = lit(in.color.rgb, n, in.world, shade);
+    let gloss = in.color.a;
+    let fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(n, view), 0.0), 5.0);
+    let mirror = reflect(-view, n);
+    let ground = vec3(0.12, 0.17, 0.06) * (0.5 + g.sun.w);
+    let around = mix(ground, sky_color(mirror), smoothstep(-0.15, 0.15, mirror.z));
+    c += gloss * fresnel * around;
+    let half_way = normalize(view + g.sun.xyz);
+    let spark = pow(max(dot(n, half_way), 0.0), 90.0) * 2.2 + pow(max(dot(n, half_way), 0.0), 14.0) * 0.16;
+    c += gloss * spark * g.sun.w * shade * vec3(1.0, 0.95, 0.85);
+    return tone(haze(c, in.world));
+}
+
+// ---- Copy to the window ----
+
+@group(0) @binding(0) var picture: texture_2d<f32>;
+@group(0) @binding(1) var picture_sampler: sampler;
+
+struct CopyOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_copy(@builtin(vertex_index) i: u32) -> CopyOut {
+    let p = vec2(f32(i32(i & 1u) * 4 - 1), f32(i32(i >> 1u) * 4 - 1));
+    return CopyOut(vec4(p, 0.0, 1.0), p * vec2(0.5, -0.5) + 0.5);
+}
+
+@fragment
+fn fs_copy(in: CopyOut) -> @location(0) vec4<f32> {
+    return textureSampleLevel(picture, picture_sampler, in.uv, 0.0);
+}

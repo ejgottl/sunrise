@@ -1,0 +1,10 @@
+/target/
+/dist/
+**/*.rs.bk
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+/dist.sha256
+/.wrangler/
