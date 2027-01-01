@@ -102,6 +102,9 @@ const CLEAR_TO_WALK_M: f64 = 1.0;
 /// this much wind holds the balloon almost level with the hand.
 const STAYS_CLEAR_M: f64 = 1.0;
 const BLOWN_OVER_BY_M_S: f64 = 2.0;
+/// Once the person stands, the balloon swings on past the hand, as far as it would have gone in this
+/// time. Measured without wind: 4 m after walking at 0.6 m/s.
+const SWINGS_ON_S: f64 = 6.7;
 /// Slowest part of the full pace, so that the walk always ends.
 const SLOWEST_PACE: f64 = 0.2;
 /// How long it takes to pick up the box, and to put it down again.
@@ -121,10 +124,11 @@ const BOX_ASIDE_M: f64 = 0.9;
 /// climbs and straightens overhead. The builder: "walking, jogging or running". A jog, at most:
 const JOG_M_S: f64 = 2.5;
 pub(crate) const JOG_OFF_M_S2: f64 = 0.5;
-/// Goes this much faster or slower than the wind for each metre the balloon is ahead or behind.
+/// Goes this much faster or slower than the balloon for each metre the balloon is ahead or behind.
 const KEEP_UNDER_PER_S: f64 = 0.5;
-/// It counts as overhead while the cord leans by less than this, sideways per height, for this long.
-const OVERHEAD_LEAN: f64 = 0.25;
+/// It counts as overhead once its middle is less than this far aside, per height above the hand, for
+/// this long.
+const OVERHEAD_LEAN: f64 = 0.5;
 const OVERHEAD_FOR_S: f64 = 1.0;
 /// In strong wind it never gets there, and then this is how long the person tries.
 const WALK_ALONG_AT_MOST_S: f64 = 15.0;
@@ -297,8 +301,16 @@ pub struct World {
     /// Shared between copies, like the envelope. Empty for an open field.
     obstacles: Arc<[Rod]>,
     hit: Option<Hit>,
-    /// What the person stopped for, and what they had been asked to do then.
-    stopped: Option<(Kind, Steer)>,
+    stopped: Option<Stopped>,
+}
+
+/// The person stopped, because the balloon they hold was heading for something.
+#[derive(Clone, Copy)]
+struct Stopped {
+    before: Kind,
+    /// What they had been asked to do, and the wind. They go on once either is changed.
+    steer: Steer,
+    wind: DVec3,
 }
 
 /// The walk with the wind, once there is enough lift.
@@ -317,12 +329,13 @@ pub(crate) struct LaunchWalk {
 }
 
 impl LaunchWalk {
-    /// Goes on for a moment. `wind` is the wind at the balloon, and `cord` goes from the hand to where the
-    /// hoop's lines meet. Stands still unless it `goes`.
-    pub fn step(&mut self, wind: DVec3, cord: DVec3, goes: bool, carries_box: bool, dt: f64) {
-        let overhead = cord.truncate().length() < OVERHEAD_LEAN * cord.z;
+    /// Goes on for a moment. `balloon` is how fast the balloon moves, and `up` goes from the hand to its
+    /// middle. Stands still unless it `goes`.
+    pub fn step(&mut self, balloon: DVec3, up: DVec3, goes: bool, carries_box: bool, dt: f64) {
+        let overhead = up.truncate().length() < OVERHEAD_LEAN * up.z;
         let count = |so_far: f64, goes_on: bool| if goes_on { so_far + dt } else { 0.0 };
-        let under = wind + KEEP_UNDER_PER_S * DVec3::new(cord.x, cord.y, 0.0);
+        let along = DVec3::new(balloon.x, balloon.y, 0.0);
+        let under = along + KEEP_UNDER_PER_S * DVec3::new(up.x, up.y, 0.0);
         let wanted = match way(self.steer, self.spot) {
             _ if !goes => DVec3::ZERO,
             None => under,
@@ -403,7 +416,7 @@ pub fn wind_at(c: &Controls, height_m: f64) -> DVec3 {
 }
 
 /// What a held balloon would run into if the person, who goes this fast, slowed down by `slows_m_s2`
-/// from here on. The wind holds it downwind of them.
+/// from here on. The wind holds it downwind of them, and it swings on the way they went.
 pub(crate) fn heads_for(
     p: &Params,
     obstacles: &[Rod],
@@ -414,11 +427,12 @@ pub(crate) fn heads_for(
     if velocity == DVec3::ZERO {
         return None;
     }
-    let stop = spot + velocity * (velocity.length() / (2.0 * slows_m_s2));
+    let stop = field::walkable(spot + velocity * (velocity.length() / (2.0 * slows_m_s2)));
     let long_m = cord_m + World::cords_drop_m(p) + forecast::HOOP_BELOW * p.diameter_m;
     let leans = wind.normalize_or_zero() * (wind.length() / BLOWN_OVER_BY_M_S).min(1.0);
+    let aside = (leans * long_m + velocity * SWINGS_ON_S).clamp_length_max(long_m);
     let wide_m = 0.5 * p.diameter_m + STAYS_CLEAR_M;
-    field::in_the_way(obstacles, spot, stop + leans * long_m, velocity, wide_m)
+    field::in_the_way(obstacles, spot, stop + aside, velocity, wide_m)
 }
 
 impl World {
@@ -643,7 +657,7 @@ impl World {
 
     /// What the person stopped for, if the balloon was heading for something while they held it.
     pub fn stopped_for(&self) -> Option<Kind> {
-        self.stopped.filter(|_| self.on_cord()).map(|s| s.0)
+        self.stopped.filter(|_| self.on_cord()).map(|s| s.before)
     }
 
     /// Starts the launch walk. If that is not possible, or if it has begun, lets go at once.
@@ -809,7 +823,11 @@ impl World {
 
     /// Stops walking, because the balloon heads for something.
     fn stop_for(&mut self, kind: Kind, controls: &Controls) {
-        self.stopped = Some((kind, controls.steer));
+        self.stopped = Some(Stopped {
+            before: kind,
+            steer: controls.steer,
+            wind: wind_at(controls, WIND_REFERENCE_HEIGHT_M),
+        });
         if self.phase == Phase::Launching {
             self.place = Some(self.launch.spot);
             self.velocity = self.launch.velocity;
@@ -821,7 +839,11 @@ impl World {
     /// itself, lets the cord out and walks it upwind.
     fn tend(&mut self, controls: &Controls, dt: f64) {
         let asks = !matches!(controls.steer, Steer::Unasked | Steer::Way(DVec2::ZERO));
-        if asks && self.stopped.is_some_and(|s| s.1 != controls.steer) {
+        let wind = wind_at(controls, WIND_REFERENCE_HEIGHT_M);
+        if self
+            .stopped
+            .is_some_and(|s| asks && s.steer != controls.steer || s.wind != wind)
+        {
             self.stopped = None;
         }
         match self.phase {
@@ -931,8 +953,8 @@ impl World {
             SET_OFF_M_S2
         } else if goes {
             GENTLY_M_S2
-        } else if self.velocity.length() > WALK_M_S {
-            JOG_OFF_M_S2 // after a launch that was called off
+        } else if self.stopped.is_some() || self.velocity.length() > WALK_M_S {
+            JOG_OFF_M_S2 // as `heads_for` expects after a launch that was called off
         } else {
             SLOW_DOWN_M_S2
         };
@@ -999,7 +1021,7 @@ impl World {
     fn walk_along(&mut self, controls: &Controls, dt: f64) {
         self.carried = (self.carried + dt / PICK_UP_BOX_S).min(1.0);
         let goes = self.carried == 1.0 && self.lift_kg() > self.weight_kg();
-        let cord = self.pos[TETHER_START] - self.cord_hand();
+        let up = self.balloon_centre() - self.cord_hand();
         let carries_box = self.box_pull_n > self.params.payload_mass_kg * GRAVITY_M_S2;
         let wind = wind_at(controls, self.balloon_centre().z);
         self.launch.steer = self.asked_at_launch(controls);
@@ -1008,7 +1030,8 @@ impl World {
             self.stop_for(kind, controls);
             return self.place_box(DQuat::IDENTITY);
         }
-        self.launch.step(wind, cord, goes, carries_box, dt);
+        let balloon = self.vel[..POINTS].iter().sum::<DVec3>() / POINTS as f64;
+        self.launch.step(balloon, up, goes, carries_box, dt);
         self.cord_m = self.launch.cord_m(self.cord_m, &self.params, dt);
         self.place_box(DQuat::IDENTITY);
     }
@@ -2208,7 +2231,7 @@ mod tests {
             power_line: obstacles,
             ..in_the_middle()
         };
-        (ready(params, &controls, 14.0), controls)
+        (ready(params, &controls, 15.5), controls)
     }
 
     #[test]
@@ -2271,13 +2294,35 @@ mod tests {
         assert_eq!(world.box_centre(), before, "nothing moves any more");
     }
 
+    /// Moves the person there with everything they hold, so that the cord does not shake the warm air out.
+    fn move_to(world: &mut World, place: DVec2) {
+        let hand = world.cord_hand();
+        let shift = place.extend(hand.z) - hand;
+        world.pos.iter_mut().for_each(|p| *p += shift);
+        world.place = Some(place.extend(0.0));
+    }
+
+    #[test]
+    fn without_wind_the_held_balloon_does_not_swing_on_into_the_trees() {
+        let (mut world, mut controls) = about_to_launch(0.0, 0.0, true);
+        move_to(&mut world, DVec2::new(-42.0, 0.0));
+        controls.auto_release = false;
+        controls.steer = Steer::Way(-DVec2::X);
+        while world.stopped_for().is_none() {
+            world.step(&controls);
+            assert!(world.time_s < 500.0, "never stopped");
+        }
+        run(&mut world, &controls, 30.0);
+        assert!(world.hit().is_none(), "{:?}", world.hit());
+    }
+
     #[test]
     fn the_person_stops_before_the_balloon_they_hold_hits_something() {
         let (mut world, mut controls) = about_to_launch(2.0, 0.5 * std::f64::consts::PI, true);
         // Too near to the trees in the north.
         let near = DVec2::new(5.0, 20.0);
         controls.steer = Steer::To(near);
-        world.place = Some(near.extend(0.0));
+        move_to(&mut world, near);
         let expected = world.forecast(&controls).expect("warm enough");
         assert_eq!(expected.stops, Some(Kind::Tree));
         while world.stopped_for().is_none() {
@@ -2292,9 +2337,38 @@ mod tests {
         let hand = world.cord_hand();
         run(&mut world, &controls, 3.0);
         assert_eq!(hand, world.cord_hand());
+        // Less wind is a reason to try again, and so is another place.
+        let mut calmer = world.clone();
+        controls.wind_speed_m_s = 1.0;
+        calmer.step(&controls);
+        assert!(calmer.stopped_for().is_none());
+        controls.wind_speed_m_s = 2.0;
         controls.steer = Steer::To(DVec2::new(5.0, -10.0));
         world.step(&controls);
         assert!(world.stopped_for().is_none());
+    }
+
+    #[test]
+    fn after_calling_off_a_run_the_person_stops_in_time() {
+        let (mut world, mut controls) = about_to_launch(3.0, 0.5 * std::f64::consts::PI, true);
+        world.launch();
+        assert!(world.phase == Phase::Launching);
+        while world.launch.velocity.length() < 2.0 {
+            world.step(&controls);
+            assert!(world.phase == Phase::Launching && world.time_s < 500.0);
+        }
+        // Towards the trees in the north, as fast as they can.
+        controls.steer = Steer::Way(DVec2::Y);
+        while world.stopped_for().is_none() {
+            world.step(&controls);
+            assert!(world.on_cord() && world.time_s < 500.0, "never stopped");
+        }
+        let (from, speed) = (world.cord_hand(), world.velocity.length());
+        run(&mut world, &controls, 15.0);
+        let went_m = from.distance(world.cord_hand());
+        let expected_m = speed * speed / (2.0 * JOG_OFF_M_S2);
+        assert!(went_m < expected_m + 0.1, "{went_m} m, not {expected_m} m");
+        assert!(world.hit().is_none(), "{:?}", world.hit());
     }
 
     #[test]
@@ -2374,7 +2448,7 @@ mod tests {
             for to in [DVec2::new(-30.0, 0.0), DVec2::new(20.0, 5.0)] {
                 s.spawn(move || {
                     let controls = asked(4.0, Steer::To(to));
-                    let mut world = ready(in_the_middle(), &controls, 14.0);
+                    let mut world = ready(in_the_middle(), &controls, 15.5);
                     let from = world.cord_hand();
                     run(&mut world, &controls, 40.0);
                     assert_eq!(from, world.cord_hand());
@@ -2533,6 +2607,13 @@ mod tests {
     }
 
     #[test]
+    fn the_envelope_weighs_what_the_builder_measured() {
+        let p = Params::assumed_launch();
+        let envelope_kg = Envelope::new(&p).film_kg + p.hoop_mass_kg();
+        assert!((1.8..=2.0).contains(&envelope_kg), "{envelope_kg} kg");
+    }
+
+    #[test]
     fn filling_stops_at_the_chosen_amount() {
         // Strong enough not to stall first: without sun, the film is too heavy for the usual fan.
         let params = Params {
@@ -2552,17 +2633,24 @@ mod tests {
     #[test]
     fn fills_well_in_any_wind_worth_launching_in() {
         std::thread::scope(|s| {
-            for wind_speed_m_s in [0.5, 1.0, 2.0, 2.1, 4.0] {
+            // Without sun, the film is too heavy for a light wind to fill the balloon without the fan.
+            for (wind_speed_m_s, sunlight_w_m2) in [
+                (0.5, 0.0),
+                (1.0, 0.0),
+                (2.0, 0.0),
+                (2.1, 1000.0),
+                (4.0, 0.0),
+            ] {
                 s.spawn(move || {
                     let controls = Controls {
                         wind_speed_m_s,
+                        sunlight_w_m2,
                         ..calm()
                     };
-                    // Fills fast, to save time.
-                    let params = Params {
-                        filling_opening: 1.0,
-                        ..in_the_middle()
-                    };
+                    let mut params = in_the_middle();
+                    if sunlight_w_m2 == 0.0 {
+                        params.filling_opening = 1.0; // fills fast, to save time
+                    }
                     let mut world = World::new(params, &controls);
                     while !world.filled {
                         world.step(&controls);

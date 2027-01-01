@@ -1,7 +1,7 @@
-//! Draws moments of a launch to PPM files, without a window:
-//! `cargo run --release -p sunrise-app --example snapshot -- <folder> <wind m/s> <seconds>...`
-//! Set `CAMERA=yaw,pitch,distance`, in degrees and metres, to look from elsewhere.
+//! Draws moments of a launch to PPM files, without a window. To see what can be set:
+//! `cargo run --release -p sunrise-app --example snapshot -- --help`
 
+use clap::Parser;
 use eframe::wgpu;
 use std::future::Future;
 use std::io::Write;
@@ -12,6 +12,32 @@ use sunrise_app::{
     stage::{Camera, Stage},
 };
 use sunrise_sim::{Controls, Params, Phase, Steer};
+
+/// Simulates a solar balloon launch and saves pictures of it, as PPM files.
+///
+/// The wind blows from west to east.
+#[derive(Parser)]
+#[command(name = "snapshot", version)]
+struct Args {
+    /// When to take the pictures, in seconds from the start
+    #[arg(short, long, required = true, num_args = 1.., value_name = "SECONDS")]
+    times: Vec<f64>,
+    /// Folder for the pictures. It has to exist
+    #[arg(short, long, default_value = ".")]
+    folder: std::path::PathBuf,
+    /// Wind speed, in m/s
+    #[arg(short, long, default_value_t = 1.0)]
+    wind: f64,
+    /// Direct sunlight, in W/m²
+    #[arg(short, long, default_value_t = 1000.0)]
+    sunlight: f64,
+    /// Where to send Ray before the launch, in metres from the middle of the field
+    #[arg(long, num_args = 2, value_names = ["EAST", "NORTH"], allow_negative_numbers = true)]
+    walk: Option<Vec<f64>>,
+    /// Where to look from: two angles in degrees, and a distance in metres
+    #[arg(long, num_args = 3, value_names = ["YAW", "PITCH", "DISTANCE"], allow_negative_numbers = true)]
+    camera: Option<Vec<f64>>,
+}
 
 const SIZE: [u32; 2] = [2560, 1440]; // a multiple of 256 bytes per row
 
@@ -29,16 +55,8 @@ fn wait<T>(future: impl Future<Output = T>) -> T {
 }
 
 fn main() {
-    let mut args = std::env::args().skip(1);
-    let folder = std::path::PathBuf::from(args.next().expect("needs a folder"));
-    let wind_speed_m_s: f64 = args
-        .next()
-        .expect("needs a wind speed")
-        .parse()
-        .expect("wind must be a number");
-    let mut times: Vec<f64> = args
-        .map(|a| a.parse().expect("times must be numbers"))
-        .collect();
+    let args = Args::parse();
+    let mut times = args.times;
     times.sort_by(f64::total_cmp);
 
     let instance = wgpu::Instance::default();
@@ -50,28 +68,20 @@ fn main() {
     let mut shapes = Shapes::default();
 
     let controls = Controls {
-        wind_speed_m_s,
+        wind_speed_m_s: args.wind,
         wind_heading_rad: 0.0,
-        sunlight_w_m2: 1000.0,
+        sunlight_w_m2: args.sunlight,
         auto_release: true,
-        steer: match std::env::var("WALK") {
-            Ok(text) => {
-                let (east, north) = text.split_once(',').expect("WALK needs two numbers");
-                let number = |a: &str| a.parse().expect("WALK needs two numbers");
-                Steer::To(glam::DVec2::new(number(east), number(north)))
-            }
-            Err(_) => Steer::Unasked,
+        steer: match args.walk.as_deref() {
+            Some(&[east, north]) => Steer::To(glam::DVec2::new(east, north)),
+            _ => Steer::Unasked,
         },
     };
     let mut camera = Camera::default();
-    if let Ok(text) = std::env::var("CAMERA") {
-        let n: Vec<f64> = text
-            .split(',')
-            .map(|a| a.parse().expect("CAMERA needs three numbers"))
-            .collect();
-        camera.yaw_rad = n[0].to_radians();
-        camera.pitch_rad = n[1].to_radians();
-        camera.distance_m = n[2];
+    if let Some(&[yaw, pitch, distance_m]) = args.camera.as_deref() {
+        camera.yaw_rad = yaw.to_radians();
+        camera.pitch_rad = pitch.to_radians();
+        camera.distance_m = distance_m;
     }
     let mut stage = Stage::new(Params::assumed_launch(), &controls, camera);
     for time in times {
@@ -121,7 +131,7 @@ fn main() {
             .iter()
             .flat_map(|p| [p[0], p[1], p[2]])
             .collect();
-        let path = folder.join(format!("t{time:04.0}.ppm"));
+        let path = args.folder.join(format!("t{time:04.0}.ppm"));
         let mut file = std::fs::File::create(&path).expect("cannot create the picture file");
         write!(file, "P6\n{} {}\n255\n", SIZE[0], SIZE[1]).unwrap();
         file.write_all(&rgb).unwrap();

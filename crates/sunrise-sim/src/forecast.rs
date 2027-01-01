@@ -31,8 +31,8 @@ const LOW: f64 = 0.85;
 const LOW_WITH_WIND: f64 = 0.64;
 /// Cool air below the warm air, compared with it: in a balloon that stands upright, and what the wind
 /// adds to that when it blows the balloon over. Once let go, that leaves again in this time. Measured.
-const COOL_LEFT: f64 = 0.22;
-const COOL_BLOWN_IN: f64 = 0.33;
+const COOL_LEFT: f64 = 0.14;
+const COOL_BLOWN_IN: f64 = 0.19;
 const COOL_LEAVES_IN_S: f64 = 30.0;
 /// How quickly the air inside warms up towards the temperature it would settle at. Measured.
 const WARMS_IN_S: f64 = 600.0;
@@ -180,8 +180,6 @@ pub(crate) fn forecast(s: &Start) -> Forecast {
 
         if let Some(w) = &mut walk {
             let hand = w.spot + DVec3::Z * s.hand_height_m;
-            let cord = balloon - hand;
-            let knot = cord - cord.normalize_or(DVec3::Z) * to_knot_m;
             let walking = (w.spot, w.velocity, JOG_OFF_M_S2);
             if let Some(kind) = heads_for(p, s.obstacles, walking, wind, cord_m) {
                 out.path.push(box_at);
@@ -189,7 +187,7 @@ pub(crate) fn forecast(s: &Start) -> Forecast {
                 return out;
             }
             let taut = balloon.distance(box_at) >= to_knot_m + s.line_m;
-            w.step(wind, knot, true, taut, STEP_S);
+            w.step(velocity, balloon - hand, true, taut, STEP_S);
             cord_m = w.cord_m(cord_m, p, STEP_S);
             let hand = w.spot + DVec3::Z * s.hand_height_m;
             balloon = hand + (balloon - hand).clamp_length_max(to_knot_m + cord_m);

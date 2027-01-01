@@ -1,35 +1,58 @@
-//! Prints a whole launch as a table:
-//! `cargo run --release -p sunrise-sim --example launch_log -- [wind m/s] [sunlight W/m2] [diameter m] [payload kg] [stop after s] [light passed by the film] [spare lift kg]`
+//! Prints a whole launch as a table. To see what can be set:
+//! `cargo run --release -p sunrise-sim --example launch_log -- --help`
 
+use clap::Parser;
 use sunrise_sim::{Controls, Params, Phase, Steer, World};
 
+/// Simulates a solar balloon launch and prints it as a table.
+///
+/// Anything you leave out is as in the simulator. The wind blows from west to east.
+#[derive(Parser)]
+#[command(name = "launch_log", version)]
+struct Args {
+    /// Wind speed, in m/s
+    #[arg(short, long, default_value_t = 1.0)]
+    wind: f64,
+    /// Direct sunlight, in W/m²
+    #[arg(short, long, default_value_t = 1000.0)]
+    sunlight: f64,
+    /// Diameter of the full balloon, in m
+    #[arg(short, long, default_value_t = Params::assumed_launch().diameter_m)]
+    diameter: f64,
+    /// Weight of the box with its instruments, in kg
+    #[arg(short, long, default_value_t = Params::assumed_launch().payload_mass_kg)]
+    payload: f64,
+    /// How full the fan makes the balloon, in %
+    #[arg(long, default_value_t = 100.0 * Params::assumed_launch().cold_fill_fraction)]
+    fill: f64,
+    /// Light that passes through each layer of film, in %
+    #[arg(long, default_value_t = 100.0 * Params::assumed_launch().film_light_passed)]
+    light_passed: f64,
+    /// Lift beyond all the weight at which the launch starts, in kg
+    #[arg(long, default_value_t = Params::assumed_launch().release_spare_kg)]
+    spare_lift: f64,
+    /// When to stop if the balloon is not away by then, in seconds
+    #[arg(short, long, default_value_t = 900.0)]
+    until: f64,
+}
+
 fn main() {
-    let args: Vec<f64> = std::env::args()
-        .skip(1)
-        .map(|a| a.parse().expect("arguments must be numbers"))
-        .collect();
-    let mut params = Params::assumed_launch();
-    let mut controls = Controls {
-        wind_speed_m_s: 1.0,
+    let args = Args::parse();
+    let params = Params {
+        diameter_m: args.diameter,
+        payload_mass_kg: args.payload,
+        cold_fill_fraction: args.fill / 100.0,
+        film_light_passed: args.light_passed / 100.0,
+        release_spare_kg: args.spare_lift,
+        ..Params::assumed_launch()
+    };
+    let controls = Controls {
+        wind_speed_m_s: args.wind,
         wind_heading_rad: 0.0,
-        sunlight_w_m2: 900.0,
+        sunlight_w_m2: args.sunlight,
         auto_release: true,
         steer: Steer::Unasked,
     };
-    let mut stop_after_s = 900.0;
-    for (i, &v) in args.iter().enumerate() {
-        match i {
-            0 => controls.wind_speed_m_s = v,
-            1 => controls.sunlight_w_m2 = v,
-            2 => params.diameter_m = v,
-            3 => params.payload_mass_kg = v,
-            4 => stop_after_s = v,
-            5 => params.film_light_passed = v,
-            6 => params.release_spare_kg = v,
-            7 => params.cold_fill_fraction = v,
-            _ => panic!("too many arguments"),
-        }
-    }
     println!("{params:?}\n{controls:?}");
     let mut world = World::new(params, &controls);
     println!(
@@ -39,7 +62,7 @@ fn main() {
     let mut next_line_s = 0.0;
     let mut stretch = 0.0f64;
     let mut phase = Phase::Filling;
-    while world.readout().phase != Phase::Finished && world.readout().time_s < stop_after_s {
+    while world.readout().phase != Phase::Finished && world.readout().time_s < args.until {
         world.step(&controls);
         // Largest stretch of the film since the last line, as length over unstretched length.
         let film = world.film_points();

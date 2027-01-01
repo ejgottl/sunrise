@@ -1,6 +1,6 @@
 # sunrise
 
-**Launch a balloon with sunlight.** Version 0.8.0
+**Launch a balloon with sunlight.** Version 0.9.0
 
 ![A big grey balloon lifts a small blue box off a soccer field, with a person in a straw hat beside it](web/images/preview.jpg)
 
@@ -8,7 +8,7 @@ A solar balloon is a big, light, dark bag of air. The sun warms the air inside u
 
 **[Open it in your browser](https://sunrise.lumarestic.com/app/)** · **[See how a launch goes](https://sunrise.lumarestic.com)**
 
-It is made for learning, not for planning a flight. See [how far to trust it](NOTES.md#accuracy).
+**Use it to learn, not to plan a flight.** The size, the weights, the hoop and how full the balloon is come from balloons that schools have really launched. Their builder runs the fan for about five minutes, and launches after another five. In calm weather and full sun, so does the simulator. How fast the fan fills it was chosen to fit. The field is 1,600 m above sea level, where the air is thinner. The trees and the power line are as tall as those around one of their fields, but where they stand is made up. The predicted path is a quick estimate, and can be tens of metres off before the launch. The simulator leaves out gusts and humidity, and it stops 80 m up. See [how far to trust it](NOTES.md#accuracy).
 
 ## Run it on your computer
 
@@ -18,16 +18,24 @@ You need [Rust](https://rustup.rs). It has only been tested on Ubuntu.
 cargo run --release -p sunrise-app
 ```
 
-Save pictures of a launch, at 60 and 585 seconds in a 1 m/s wind:
+It can start with other settings, for example 3 m/s of wind and a 4 kg box:
 
 ```bash
-cargo run --release -p sunrise-app --example snapshot -- . 1 60 585
+cargo run --release -p sunrise-app -- --wind 3 --payload 4
+```
+
+This program and the two tools below list all their options with `-- --help`.
+
+Save pictures of a launch, at 60 and 566 seconds in a 1 m/s wind:
+
+```bash
+cargo run --release -p sunrise-app --example snapshot -- --wind 1 --times 60 566
 ```
 
 Print a launch as a table instead (wind in m/s, sunlight in W/m², diameter in m, payload in kg):
 
 ```bash
-cargo run --release -p sunrise-sim --example launch_log -- 1 1000 5.8 2
+cargo run --release -p sunrise-sim --example launch_log -- --wind 1 --sunlight 1000 --diameter 5.8 --payload 2
 ```
 
 ## Work on it

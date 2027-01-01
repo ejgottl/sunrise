@@ -18,7 +18,7 @@ pub fn start(canvas: web_sys::HtmlCanvasElement, on_ready: JsCallback) {
             .start(
                 canvas,
                 eframe::WebOptions::default(),
-                Box::new(|cc| Ok(Box::new(crate::app::App::new(cc)))),
+                Box::new(|cc| Ok(Box::new(crate::app::App::new(cc, Default::default())))),
             )
             .await;
         match started {

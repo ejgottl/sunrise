@@ -27,6 +27,47 @@ const MAX_WIND_M_S: f64 = 8.0;
 /// Narrower than this, the controls start out hidden.
 const NARROW: f32 = 700.0;
 
+/// What the controls can be set to.
+pub mod limits {
+    use std::ops::RangeInclusive;
+
+    pub const WIND_M_S: RangeInclusive<f64> = 0.0..=super::MAX_WIND_M_S;
+    pub const WIND_FROM_DEG: RangeInclusive<f64> = 0.0..=359.0;
+    pub const SUNLIGHT_W_M2: RangeInclusive<f64> = 0.0..=1100.0;
+    pub const DIAMETER_M: RangeInclusive<f64> = 1.5..=8.0;
+    pub const PAYLOAD_G: RangeInclusive<f64> = 50.0..=5000.0;
+    pub const FILM_G_M2: RangeInclusive<f64> = 5.0..=30.0;
+    pub const LIGHT_PASSED_PERCENT: RangeInclusive<f64> = 5.0..=80.0;
+    pub const AIR_C: RangeInclusive<f64> = -10.0..=35.0;
+    pub const SPEEDS: [f64; 4] = [1.0, 2.0, 4.0, 8.0];
+}
+
+/// How everything is set when the program starts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Setup {
+    pub wind_m_s: f64,
+    /// Compass direction the wind comes from.
+    pub wind_from_deg: f64,
+    pub sunlight_w_m2: f64,
+    /// Launch as soon as there is enough lift.
+    pub auto_launch: bool,
+    pub speed: f64,
+    pub params: Params,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            wind_m_s: 1.0,
+            wind_from_deg: 270.0,
+            sunlight_w_m2: 1000.0,
+            auto_launch: true,
+            speed: 1.0,
+            params: Params::assumed_launch(),
+        }
+    }
+}
+
 pub struct App {
     stage: Stage,
     inputs: Inputs,
@@ -209,7 +250,7 @@ fn describe_wind(m_s: f64) -> &'static str {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, setup: Setup) -> Self {
         let gpu = cc
             .wgpu_render_state
             .as_ref()
@@ -221,18 +262,17 @@ impl App {
             s.spacing.slider_width = 150.0;
             s.spacing.item_spacing.y = 5.0;
         });
-        let wind_from_deg = 270.0;
         let inputs = Inputs {
             controls: Controls {
-                wind_speed_m_s: 1.0,
-                wind_heading_rad: heading_rad(wind_from_deg),
-                sunlight_w_m2: 1000.0,
-                auto_release: true,
+                wind_speed_m_s: setup.wind_m_s,
+                wind_heading_rad: heading_rad(setup.wind_from_deg),
+                sunlight_w_m2: setup.sunlight_w_m2,
+                auto_release: setup.auto_launch,
                 steer: Steer::Unasked,
             },
-            wind_from_deg,
+            wind_from_deg: setup.wind_from_deg,
         };
-        let next = Params::assumed_launch();
+        let next = setup.params;
         let stage = Stage::new(next.clone(), &inputs.controls, Camera::default());
         Self {
             timeline: Timeline::new(&stage, inputs),
@@ -241,7 +281,7 @@ impl App {
             needed_next_k: World::warmth_needed(&next),
             next,
             inputs,
-            speed: 1.0,
+            speed: setup.speed,
             playing: true,
             scrubbing: false,
             keys_held: false,
@@ -359,7 +399,7 @@ impl App {
         });
         ui.horizontal(|ui| {
             ui.label("Speed");
-            for speed in [1.0, 2.0, 4.0, 8.0] {
+            for speed in limits::SPEEDS {
                 ui.selectable_value(&mut self.speed, speed, format!("{speed:.0}×"));
             }
         });
@@ -375,7 +415,7 @@ impl App {
         let sun = &mut self.inputs.controls.sunlight_w_m2;
         ui.label(format!("Sunlight: {}", describe_sun(*sun)));
         ui.add(
-            egui::Slider::new(sun, 0.0..=1100.0)
+            egui::Slider::new(sun, limits::SUNLIGHT_W_M2)
                 .step_by(10.0)
                 .suffix(" W/m²"),
         );
@@ -391,7 +431,7 @@ impl App {
                 dial::gauge(ui, wind, MAX_WIND_M_S, "m/s");
                 ui.add(
                     egui::DragValue::new(wind)
-                        .range(0.0..=MAX_WIND_M_S)
+                        .range(limits::WIND_M_S)
                         .speed(0.05)
                         .fixed_decimals(1)
                         .suffix(" m/s"),
@@ -402,7 +442,7 @@ impl App {
                 dial::compass(ui, &mut self.inputs.wind_from_deg);
                 ui.add(
                     egui::DragValue::new(&mut self.inputs.wind_from_deg)
-                        .range(0.0..=359.0)
+                        .range(limits::WIND_FROM_DEG)
                         .speed(1.0)
                         .fixed_decimals(0)
                         .suffix("°"),
@@ -588,7 +628,7 @@ impl App {
         );
         ui.label("Balloon diameter");
         ui.add(
-            egui::Slider::new(&mut self.next.diameter_m, 1.5..=8.0)
+            egui::Slider::new(&mut self.next.diameter_m, limits::DIAMETER_M)
                 .step_by(0.1)
                 .fixed_decimals(1)
                 .suffix(" m"),
@@ -596,16 +636,16 @@ impl App {
         ui.label("Box with instruments");
         let mut grams = self.next.payload_mass_kg * 1e3;
         ui.add(
-            egui::Slider::new(&mut grams, 50.0..=5000.0)
+            egui::Slider::new(&mut grams, limits::PAYLOAD_G)
                 .logarithmic(true)
                 .step_by(10.0)
                 .suffix(" g"),
         );
         self.next.payload_mass_kg = grams / 1e3;
-        ui.label("Balloon film");
+        ui.label("Balloon film with its charcoal");
         let mut film = self.next.film_mass_kg_m2 * 1e3;
         ui.add(
-            egui::Slider::new(&mut film, 5.0..=30.0)
+            egui::Slider::new(&mut film, limits::FILM_G_M2)
                 .step_by(0.1)
                 .fixed_decimals(1)
                 .suffix(" g/m²"),
@@ -614,7 +654,7 @@ impl App {
         ui.label("Light that passes through each layer of film");
         let mut passed = self.next.film_light_passed * 100.0;
         ui.add(
-            egui::Slider::new(&mut passed, 5.0..=80.0)
+            egui::Slider::new(&mut passed, limits::LIGHT_PASSED_PERCENT)
                 .step_by(1.0)
                 .suffix(" %"),
         );
@@ -622,7 +662,7 @@ impl App {
         ui.label("Air temperature outside");
         let mut celsius = self.next.air_temperature_k - 273.15;
         ui.add(
-            egui::Slider::new(&mut celsius, -10.0..=35.0)
+            egui::Slider::new(&mut celsius, limits::AIR_C)
                 .step_by(1.0)
                 .suffix(" °C"),
         );

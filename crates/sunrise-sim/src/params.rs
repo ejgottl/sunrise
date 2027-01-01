@@ -116,8 +116,9 @@ impl Params {
             diameter_m: 5.8,
             hoop_radius_per_diameter: HOOP_DIAMETER_M / 2.0 / 5.8,
             hoop_mass_kg_m: 0.05 / (std::f64::consts::PI * HOOP_DIAMETER_M), // 50 g of carbon fibre
-            // From the builder: 7.2 to 7.6 g/m2. See "Accuracy" in NOTES.md for their first estimate.
-            film_mass_kg_m2: 0.0074,
+            // Makes the whole envelope 1.9 kg. The builder weighed theirs: 1.8 to 2 kg with charcoal, tape
+            // and hoop. The bare film is 7.2 to 7.6 g/m2 of this.
+            film_mass_kg_m2: 0.0168,
             tape_mass_kg_m: 0.0024, // guess: 2 inch package tape at about 47 g/m2
             film_stiffness_n_m: 2000.0, // about 200 MPa x 10 um
             film_heat_capacity_j_kg_k: 2000.0, // EarthSHAB
@@ -131,11 +132,10 @@ impl Params {
             tether_length_m: 6.0, // estimated from the 360-degree launch video, see NOTES.md
             tether_mass_kg: 0.03,
             launch_cord_m: 3.0, // guess, short enough that the box stays on the ground
-            // Guess. The builder: "It flies without being completely spherically inflated."
-            cold_fill_fraction: 0.6,
+            cold_fill_fraction: 0.75, // from the builder
             fan_pressure_pa: 1.0, // guess: a box fan's 2 m/s, slowed by the slack film
             // Chosen so that filling takes the builder's 5 minutes with a fan and no wind.
-            filling_opening: 0.16,
+            filling_opening: 0.24,
             standing_time_s: 6.0,
             air_temperature_k: 288.15,
             air_pressure_pa: 83_500.0, // standard at 1600 m, about as high as the builder's fields
