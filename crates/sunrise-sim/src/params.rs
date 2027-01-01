@@ -95,9 +95,8 @@ impl Params {
             diameter_m: 5.8,
             hoop_radius_per_diameter: HOOP_DIAMETER_M / 2.0 / 5.8,
             hoop_mass_kg_m: 0.05 / (std::f64::consts::PI * HOOP_DIAMETER_M), // 50 g of carbon fibre
-            // The builder's envelope weighs about 2 kg with the hoop and 0.1 kg of tape. The other
-            // 1.85 kg is spread evenly over the film here, though the bare 8 um film is only 0.8 kg.
-            film_mass_kg_m2: 0.0177,
+            // From the builder: 7.2 to 7.6 g/m2. See "Accuracy" in NOTES.md for their first estimate.
+            film_mass_kg_m2: 0.0074,
             tape_mass_kg_m: 0.0024, // guess: 2 inch package tape at about 47 g/m2
             film_stiffness_n_m: 2000.0, // about 200 MPa x 10 um
             film_heat_capacity_j_kg_k: 2000.0, // EarthSHAB
@@ -115,10 +114,10 @@ impl Params {
             cold_fill_fraction: 0.6,
             fan_pressure_pa: 1.0, // guess: a box fan's 2 m/s, slowed by the slack film
             // Chosen so that filling takes the builder's 5 minutes with a fan and no wind.
-            filling_opening: 0.22,
+            filling_opening: 0.16,
             standing_time_s: 6.0,
             air_temperature_k: 288.15,
-            air_pressure_pa: 101_325.0,
+            air_pressure_pa: 83_500.0, // standard at 1600 m, about as high as the builder's fields
             sun_elevation_rad: 45f64.to_radians(),
             sun_azimuth_rad: (-60f64).to_radians(), // south-southeast, a mid-morning launch
             // The builder: lets go when it "pulls the payload +300g".

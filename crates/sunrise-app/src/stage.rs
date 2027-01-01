@@ -8,7 +8,7 @@ use sunrise_sim::{Controls, FRAME_DT_S, Params, Phase, World, world::wind_at};
 
 /// Longest loop the person can let out, compared with the distance from the hoop to the box. From the
 /// builder, and long enough for the box to hang in the air before they drop one end.
-const CORD_LOOP_PART: f64 = 1.2;
+const CORD_LOOP_PART: f64 = 1.5;
 /// Metres per second at which the person walks between jobs.
 const WALK_M_S: f64 = 1.3;
 /// And gets out of the balloon's way.
@@ -98,7 +98,7 @@ impl Stage {
         let backing = out != self.feet;
         let (spot, speed) = if backing {
             (out, HURRY_M_S)
-        } else if self.escorting() {
+        } else if self.escorting() || self.world.readout().phase == Phase::Launching {
             (spot, ESCORT_M_S)
         } else {
             (self.clear_of_film(spot, 0.45), WALK_M_S)
@@ -227,7 +227,7 @@ impl Stage {
         let payload = self.world.box_centre();
         let on_ground = balloon.lerp(payload, 0.25);
         // Low enough to keep the person in view while they walk along.
-        let highest = if self.escorting() && self.cord == Cord::BothEndsHeld {
+        let highest = if self.escorting() && self.world.readout().box_height_m < 1.35 {
             7.5
         } else {
             f64::INFINITY

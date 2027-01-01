@@ -95,6 +95,24 @@ const CORD_HAND_HEIGHT_M: f64 = 1.5;
 /// the side.
 const BOX_BEHIND_HAND_M: f64 = 1.6;
 const BOX_ASIDE_M: f64 = 0.9;
+/// Once there is enough lift, the person walks with the wind, which takes it off the balloon, so that it
+/// climbs and straightens overhead. The builder: "walking, jogging or running". A jog, at most:
+const JOG_M_S: f64 = 2.5;
+const JOG_OFF_M_S2: f64 = 0.5;
+/// Goes this much faster or slower than the wind for each metre the balloon is ahead or behind.
+const KEEP_UNDER_PER_S: f64 = 0.5;
+/// It counts as overhead while the cord leans by less than this, sideways per height, for this long.
+const OVERHEAD_LEAN: f64 = 0.25;
+const OVERHEAD_FOR_S: f64 = 1.0;
+/// In strong wind it never gets there, and then this is how long the person tries.
+const WALK_ALONG_AT_MOST_S: f64 = 15.0;
+/// Then the cord is let out at this speed, until the balloon pulls on the box with more than its
+/// weight. The builder gives slack on the cord to see whether the payload is pulled. Holding on for
+/// longer than this would stop the balloon, which then bounces, and drops the box.
+const LET_OUT_M_S: f64 = 0.5;
+const CARRIES_BOX_FOR_S: f64 = 0.1;
+/// Too much wind for a jog can keep it from ever doing so. Then this is how long the person tries.
+const LET_OUT_AT_MOST_S: f64 = 15.0;
 /// Points on the hoop where the three cords to the tether are tied.
 pub const CORD_SEGMENTS: [usize; 3] = [0, 13, 27];
 /// Volume of a warm open balloon that is about to lift its load, as a fraction of a full sphere.
@@ -107,7 +125,7 @@ const NATURAL_FILL: f64 = 0.955;
 pub const FINISH_HEIGHT_M: f64 = 80.0;
 /// No sunlight warms the air inside by more than this.
 const MOST_WARMTH_K: f64 = 100.0;
-/// How long there must be enough lift before the box is let go.
+/// How long there must be enough lift before the launch walk starts.
 const RELEASE_DELAY_S: f64 = 2.0;
 /// Lowest height of the hoop's middle while it is held up to the fan.
 const HANDS_HEIGHT_M: f64 = 0.7;
@@ -131,6 +149,8 @@ pub enum Phase {
     Standing,
     /// Warming in the sun, pulling on the cord in the person's hands. The box lies on the ground.
     Heating,
+    /// Walking with the wind, box in hand, until the balloon is overhead and pulls on the box.
+    Launching,
     /// Box let go.
     Released,
     /// Past the finish height. Nothing moves any more.
@@ -203,6 +223,11 @@ pub struct World {
     turn_m_s: f64,
     /// 0 with the box on the ground, 1 while it is carried.
     carried: f64,
+    /// Whether the walk upwind is going on.
+    walks_upwind: bool,
+    launch: LaunchWalk,
+    /// Upward pull of the line on the box.
+    box_pull_n: f64,
     phase: Phase,
     phase_time_s: f64,
     time_s: f64,
@@ -229,6 +254,20 @@ pub struct World {
     stalled_s: f64,
     air_in_kg: f64,
     air_out_kg: f64,
+}
+
+/// The walk with the wind, once there is enough lift.
+#[derive(Clone, Copy, Default)]
+struct LaunchWalk {
+    /// Below the hand that holds the cord, on the ground.
+    spot: DVec3,
+    velocity: DVec3,
+    walked_s: f64,
+    overhead_s: f64,
+    /// Whether the cord is being let out.
+    lets_out: bool,
+    let_out_s: f64,
+    carries_box_s: f64,
 }
 
 fn smooth(x: f64) -> f64 {
@@ -364,6 +403,9 @@ impl World {
             walk_m_s: 0.0,
             turn_m_s: 0.0,
             carried: 0.0,
+            walks_upwind: false,
+            launch: LaunchWalk::default(),
+            box_pull_n: 0.0,
             phase: Phase::Filling,
             phase_time_s: 0.0,
             time_s: 0.0,
@@ -434,14 +476,35 @@ impl World {
         DVec3::new(e.cos() * a.cos(), e.cos() * a.sin(), e.sin())
     }
 
-    /// Lets go of the box, whether or not the balloon can lift it. Only possible while heating.
+    /// Starts the launch walk. Without enough lift for it, or if it has begun, lets go at once.
+    pub fn launch(&mut self) {
+        if self.phase == Phase::Heating && self.lift_kg() > self.weight_kg() {
+            self.enter(Phase::Launching);
+        } else {
+            self.release();
+        }
+    }
+
+    /// Lets go of the box at once, whether or not the balloon can lift it.
     pub fn release(&mut self) {
-        if self.phase == Phase::Heating {
+        if matches!(self.phase, Phase::Heating | Phase::Launching) {
             self.enter(Phase::Released);
         }
     }
 
     fn enter(&mut self, phase: Phase) {
+        if phase == Phase::Launching {
+            let hand = self.cord_hand();
+            let along = DVec3::Z.cross(self.upwind);
+            self.launch = LaunchWalk {
+                spot: DVec3::new(hand.x, hand.y, 0.0),
+                velocity: self.upwind * self.walk_m_s + along * self.turn_m_s,
+                ..LaunchWalk::default()
+            };
+        }
+        if phase == Phase::Released && self.phase == Phase::Launching {
+            self.vel[BOX_START..].fill(self.launch.velocity); // it was carried along
+        }
         self.phase = phase;
         self.phase_time_s = 0.0;
         if phase == Phase::Released {
@@ -486,9 +549,12 @@ impl World {
 
     /// Where the person holds the launch cord.
     pub fn cord_hand(&self) -> DVec3 {
-        self.mouth_place()
-            + self.upwind * (CORD_HAND_UPWIND_M + self.walked_m)
-            + DVec3::Z * CORD_HAND_HEIGHT_M
+        let spot = if self.phase == Phase::Launching {
+            self.launch.spot
+        } else {
+            self.mouth_place() + self.upwind * (CORD_HAND_UPWIND_M + self.walked_m)
+        };
+        spot + DVec3::Z * CORD_HAND_HEIGHT_M
     }
 
     /// The side of the tarp the person works on.
@@ -552,8 +618,10 @@ impl World {
     /// Walks round the tarp as the wind turns, taking the box along. Once the balloon carries
     /// itself, lets the cord out and walks it upwind.
     fn tend(&mut self, controls: &Controls, dt: f64) {
-        if !self.on_cord() {
-            return;
+        match self.phase {
+            Phase::Launching => return self.walk_along(controls, dt),
+            Phase::Released | Phase::Finished => return,
+            _ => {}
         }
         let wind_m_s = controls.wind_speed_m_s;
         let radius_m = MOUTH_FROM_MIDDLE_M + CORD_HAND_UPWIND_M + self.walked_m;
@@ -598,6 +666,7 @@ impl World {
                     CLEAR_TO_SET_OUT_M
                 };
             let goes = to_go && ready && clear;
+            self.walks_upwind = goes || self.walk_m_s > 0.0;
             if goes || self.walk_m_s == 0.0 {
                 let carry = if goes { dt } else { -dt };
                 self.carried = (self.carried + carry / PICK_UP_BOX_S).clamp(0.0, 1.0);
@@ -613,6 +682,49 @@ impl World {
                 (wanted - self.walk_m_s).clamp(-SLOW_DOWN_M_S2 * dt, SET_OFF_M_S2 * dt);
             self.walked_m += self.walk_m_s * dt;
         }
+        self.place_box(turn);
+    }
+
+    /// Walks with the wind until the balloon is overhead, and then lets the cord out until it pulls on
+    /// the box. Stands still while there is not enough lift.
+    fn walk_along(&mut self, controls: &Controls, dt: f64) {
+        self.carried = (self.carried + dt / PICK_UP_BOX_S).min(1.0);
+        let goes = self.carried == 1.0 && self.lift_kg() > self.weight_kg();
+        let cord = self.pos[TETHER_START] - self.cord_hand();
+        let overhead = cord.truncate().length() < OVERHEAD_LEAN * cord.z;
+        let carries_box = self.box_pull_n > self.params.payload_mass_kg * GRAVITY_M_S2;
+        let count = |so_far: f64, goes_on: bool| if goes_on { so_far + dt } else { 0.0 };
+
+        let wind = wind_at(controls, self.balloon_centre().z);
+        let wanted = if goes {
+            wind + KEEP_UNDER_PER_S * DVec3::new(cord.x, cord.y, 0.0)
+        } else {
+            DVec3::ZERO
+        };
+        let w = &mut self.launch;
+        w.velocity +=
+            (wanted.clamp_length_max(JOG_M_S) - w.velocity).clamp_length_max(JOG_OFF_M_S2 * dt);
+        w.spot += w.velocity * dt;
+        w.walked_s = count(w.walked_s, goes);
+        w.overhead_s = count(w.overhead_s, goes && overhead);
+        w.lets_out |= w.overhead_s >= OVERHEAD_FOR_S || w.walked_s >= WALK_ALONG_AT_MOST_S;
+        w.lets_out &= goes;
+        w.let_out_s = count(w.let_out_s, w.lets_out);
+        w.carries_box_s = count(w.carries_box_s, w.lets_out && carries_box);
+
+        let out_m = self.params.launch_cord_m
+            + if w.lets_out {
+                self.params.tether_length_m
+            } else {
+                0.0
+            };
+        let most = LET_OUT_M_S * dt;
+        self.cord_m += (out_m - self.cord_m).clamp(-most, most);
+        self.place_box(DQuat::IDENTITY);
+    }
+
+    /// Puts the box where the person has it, in hand or on the ground, turned by `turn` since before.
+    fn place_box(&mut self, turn: DQuat) {
         let t = smooth(self.carried);
         let blend = |on_ground: f64, carried: f64| on_ground + (carried - on_ground) * t;
         let hand = self.cord_hand();
@@ -831,9 +943,15 @@ impl World {
             }
             Phase::Heating => {
                 let enough = self.lift_kg() > self.weight_kg() + self.params.release_spare_kg
-                    && self.carried == 0.0;
+                    && !self.walks_upwind;
                 self.ready_time_s = if enough { self.ready_time_s + dt } else { 0.0 };
                 if controls.auto_release && self.ready_time_s >= RELEASE_DELAY_S {
+                    self.enter(Phase::Launching);
+                }
+            }
+            Phase::Launching => {
+                let w = &self.launch;
+                if w.carries_box_s >= CARRIES_BOX_FOR_S || w.let_out_s >= LET_OUT_AT_MOST_S {
                     self.enter(Phase::Released);
                 }
             }
@@ -974,7 +1092,7 @@ impl World {
         } else {
             open_area_m2
         };
-        let mut pressure_sum = 0.0;
+        let (mut pressure_sum, mut pull_sum) = (0.0, 0.0);
         for substep in 0..substeps {
             self.add_up_forces(controls);
             self.prev.copy_from_slice(&self.pos);
@@ -989,7 +1107,7 @@ impl World {
                 }
             }
             pressure_sum += self.keep_volume(h, open_area_m2, way_out_m2);
-            self.keep_lengths(h);
+            pull_sum += self.keep_lengths(h);
             self.keep_hoop_round();
             self.keep_above_grass();
             for i in 0..TOTAL_POINTS {
@@ -999,6 +1117,7 @@ impl World {
         self.damp_film(dt);
         // Averaged over about half a second.
         self.overpressure_pa += 0.03 * (pressure_sum / substeps as f64 - self.overpressure_pa);
+        self.box_pull_n = pull_sum / substeps as f64;
     }
 
     /// Weight, lift and wind.
@@ -1162,7 +1281,9 @@ impl World {
         }
     }
 
-    fn keep_lengths(&mut self, h: f64) {
+    /// Returns the upward pull of the line on the box, in newtons.
+    fn keep_lengths(&mut self, h: f64) -> f64 {
+        let mut box_pull_n = 0.0;
         let hand = self.on_cord().then(|| self.cord_hand());
         let (pos, w) = (&mut self.pos, &self.inv_inertia);
         let per_h2 = 1.0 / (h * h);
@@ -1195,12 +1316,16 @@ impl World {
             } else {
                 Resists::Stretching
             };
-            pull(pos, w, l.a as u32, l.b as u32, l.length_m, resists, 0.0);
+            let push = pull(pos, w, l.a as u32, l.b as u32, l.length_m, resists, 0.0);
+            if !l.rod && l.b >= BOX_START {
+                box_pull_n -= push.z * per_h2;
+            }
         }
         if let Some(hand) = hand {
             let cord = self.pos[TETHER_START] - hand;
             self.pos[TETHER_START] = hand + cord.clamp_length_max(self.cord_m);
         }
+        box_pull_n
     }
 
     fn keep_above_grass(&mut self) {
@@ -1242,7 +1367,8 @@ enum Resists {
     Both,
 }
 
-/// Moves two points along the line between them towards the wanted length.
+/// Moves two points along the line between them towards the wanted length. Returns how much each was
+/// moved times its inertia: added for `a`, taken away for `b`.
 #[inline(always)]
 fn pull(
     pos: &mut [DVec3],
@@ -1252,7 +1378,7 @@ fn pull(
     wanted_m: f64,
     resists: Resists,
     softness: f64,
-) {
+) -> DVec3 {
     let (a, b) = (a as usize, b as usize);
     let d = pos[b] - pos[a];
     let squared = d.length_squared();
@@ -1264,12 +1390,13 @@ fn pull(
     };
     let (wa, wb) = (inv_inertia[a], inv_inertia[b]);
     if idle || wa + wb == 0.0 || squared < 1e-18 {
-        return;
+        return DVec3::ZERO;
     }
     let length = squared.sqrt();
     let step = d * ((length - wanted_m) / (length * (wa + wb + softness)));
     pos[a] += step * wa;
     pos[b] -= step * wb;
+    step
 }
 
 #[cfg(test)]
@@ -1548,6 +1675,69 @@ mod tests {
                 "{furthest_m} m with {line_m} m of line"
             );
         }
+    }
+
+    /// How far the launch cord leans from straight up.
+    fn lean(world: &World) -> f64 {
+        let cord = world.pos[TETHER_START] - world.cord_hand();
+        cord.truncate().length().atan2(cord.z)
+    }
+
+    #[test]
+    fn walking_with_the_wind_brings_the_balloon_overhead() {
+        std::thread::scope(|s| {
+            for wind_speed_m_s in [0.0, 1.0, 2.0, 3.0] {
+                s.spawn(move || {
+                    let controls = Controls {
+                        wind_speed_m_s,
+                        wind_heading_rad: 2.0,
+                        auto_release: true,
+                        ..calm()
+                    };
+                    let mut world = ready(Params::assumed_launch(), &controls, 9.0);
+                    let warm = 1.1 * World::warmth_needed(&world.params).unwrap();
+                    while world.phase == Phase::Heating {
+                        run_at(&mut world, &controls, warm, 0.1);
+                        assert!(world.time_s < 500.0, "no launch at {wind_speed_m_s} m/s");
+                    }
+                    let (before, from) = (lean(&world), world.cord_hand());
+                    let (mut least, mut hand) = (before, from);
+                    while world.phase == Phase::Launching {
+                        least = least.min(lean(&world));
+                        hand = world.cord_hand();
+                        run_at(&mut world, &controls, warm, FRAME_DT_S);
+                    }
+                    assert!(world.phase == Phase::Released);
+                    assert!(least < 0.25, "leans {before}, then {least} at best");
+                    if wind_speed_m_s >= 2.0 {
+                        assert!(before > 0.8, "leans only {before} to begin with");
+                    }
+                    let along = (hand - from).dot(wind_at(&controls, 2.0).normalize_or_zero());
+                    assert!(along >= 3.0 * wind_speed_m_s, "walked only {along} m");
+                    // The balloon takes the box from the hand, without dropping it.
+                    let mut lowest_m = f64::INFINITY;
+                    for _ in 0..100 {
+                        run_at(&mut world, &controls, warm, 0.1);
+                        lowest_m = lowest_m.min(world.readout().box_height_m);
+                    }
+                    println!("wind {wind_speed_m_s}: walked {along:.1} m, leant {before:.2} then {least:.2}, box at least {lowest_m:.2} m up");
+                    assert!(lowest_m > 0.05, "dropped the box at {wind_speed_m_s} m/s");
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn without_enough_lift_the_box_is_let_go_at_once() {
+        let mut world = ready(Params::assumed_launch(), &calm(), 9.0);
+        world.launch();
+        assert!(world.phase == Phase::Released);
+        let mut world = ready(Params::assumed_launch(), &calm(), warm());
+        run_at(&mut world, &calm(), warm(), 5.0);
+        world.launch();
+        assert!(world.phase == Phase::Launching, "{:?}", world.phase);
+        world.launch();
+        assert!(world.phase == Phase::Released);
     }
 
     #[test]

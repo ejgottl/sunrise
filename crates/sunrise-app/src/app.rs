@@ -417,13 +417,13 @@ impl App {
     fn release(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(
             &mut self.inputs.controls.auto_release,
-            "Let go when there is enough lift",
+            "Launch when there is enough lift",
         );
-        let holding = self.stage.world.readout().phase == Phase::Heating;
-        if ui
-            .add_enabled(holding, egui::Button::new("Let go now"))
-            .clicked()
-        {
+        let r = self.stage.world.readout();
+        let holding = matches!(r.phase, Phase::Heating | Phase::Launching);
+        let ready = r.phase == Phase::Heating && r.lift_kg > r.weight_kg;
+        let text = if ready { "Launch now" } else { "Let go now" };
+        if ui.add_enabled(holding, egui::Button::new(text)).clicked() {
             self.timeline.change(self.inputs, true);
             self.playing = true;
         }
@@ -570,10 +570,10 @@ impl App {
                         "The balloon stands by itself. Ray walks it upwind, to have room to go along with it at the launch.".to_owned()
                     }
                     _ if r.lift_kg > r.weight_kg && !self.inputs.controls.auto_release => {
-                        "The balloon pulls on the cord hard enough to carry the box. Ray holds on until you press “Let go now”.".to_owned()
+                        "The balloon pulls on the cord hard enough to carry the box. Ray holds on until you press “Launch now”.".to_owned()
                     }
                     _ if r.lift_kg > r.weight_kg => {
-                        "The balloon pulls on the cord hard enough to carry the box. It is let go once it can lift a little more.".to_owned()
+                        "The balloon pulls on the cord hard enough to carry the box. Ray waits until it can lift a little more.".to_owned()
                     }
                     Some(needed) if coming < needed => format!(
                         "The air inside is {now:.0} °C warmer than outside. It needs {needed:.0} °C to fly, but this sun and wind will only give about {:.0} °C.",
@@ -589,6 +589,18 @@ impl App {
                 };
                 ("3. Warming in the sun", text)
             }
+            Phase::Launching if r.lift_kg < r.weight_kg => (
+                "4. Launch",
+                "The balloon has lost some of its lift. Ray waits for it to warm up again.".to_owned(),
+            ),
+            Phase::Launching if self.inputs.controls.wind_speed_m_s < 0.2 => (
+                "4. Launch",
+                "Ray lets the cord out, to see that the balloon pulls on the box, and then lets go.".to_owned(),
+            ),
+            Phase::Launching => (
+                "4. Launch",
+                "Ray moves with the wind, so the balloon feels less of it and rises overhead. Then Ray lets the cord out, to see that it pulls on the box.".to_owned(),
+            ),
             Phase::Released if r.box_height_m < 0.2 && r.lift_kg < r.weight_kg => (
                 "4. Let go",
                 "There is not enough lift, so the box stays on the ground.".to_owned(),
