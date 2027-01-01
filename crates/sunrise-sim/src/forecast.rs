@@ -7,7 +7,7 @@
 use crate::field::{Kind, Rod, TOWER_HEIGHT_M};
 use crate::params::{Controls, Params};
 use crate::thermal::{GRAVITY_M_S2, air_density};
-use crate::world::{Hit, LaunchWalk, wind_at};
+use crate::world::{Hit, JOG_OFF_M_S2, LaunchWalk, heads_for, wind_at};
 use glam::DVec3;
 use std::f64::consts::PI;
 
@@ -73,12 +73,22 @@ pub struct Forecast {
     pub nearest: Option<(Kind, f64)>,
     /// Whether the box gets above everything.
     pub gets_away: bool,
+    /// What the person has to stop for, still holding the balloon.
+    pub stops: Option<Kind>,
 }
 
 /// Closer than this, the forecast is not good enough to tell whether the balloon stays clear.
 const CLOSE_M: f64 = 8.0;
 
 impl Forecast {
+    pub(crate) fn stopped(at: DVec3, kind: Kind) -> Self {
+        Self {
+            path: vec![at],
+            stops: Some(kind),
+            ..Self::default()
+        }
+    }
+
     /// Whether it gets past everything, but only just.
     pub fn is_close(&self) -> bool {
         self.hit.is_none() && self.nearest.is_some_and(|n| n.1 < CLOSE_M)
@@ -172,6 +182,12 @@ pub(crate) fn forecast(s: &Start) -> Forecast {
             let hand = w.spot + DVec3::Z * s.hand_height_m;
             let cord = balloon - hand;
             let knot = cord - cord.normalize_or(DVec3::Z) * to_knot_m;
+            let walking = (w.spot, w.velocity, JOG_OFF_M_S2);
+            if let Some(kind) = heads_for(p, s.obstacles, walking, wind, cord_m) {
+                out.path.push(box_at);
+                out.stops = Some(kind);
+                return out;
+            }
             let taut = balloon.distance(box_at) >= to_knot_m + s.line_m;
             w.step(wind, knot, true, taut, STEP_S);
             cord_m = w.cord_m(cord_m, p, STEP_S);

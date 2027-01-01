@@ -1,17 +1,22 @@
-//! What stands around the launch site: trees, light poles, goals and a power line.
+//! What stands around the launch site: trees, light poles and a power line.
 //!
 //! Everything is made of rods with round ends, upright or not, because it is quick to work out how
-//! far a point is from one. The origin is where the mouth of the balloon lies at the start, in the
-//! middle of a soccer field that runs from west to east.
+//! far a point is from one. The origin is the middle of a soccer field that runs from west to east.
 
+use crate::params::Params;
 use glam::{DVec2, DVec3};
 
 /// Half the length and width of the soccer field. 100 by 64 m, a common size.
 pub const PITCH_HALF_M: [f64; 2] = [50.0, 32.0];
 /// How far the person goes from the middle: just past the lines, short of the poles and the trees.
 pub const WALK_HALF_M: [f64; 2] = [53.0, 34.5];
-/// Places to launch from are in front of the goals, which would be between the person and the balloon.
-const LAUNCH_HALF_M: [f64; 2] = [46.0, 34.0];
+/// Where they can be asked to launch from.
+const LAUNCH_HALF_M: [f64; 2] = [50.0, 34.0];
+/// The mouth of the balloon is at the edge of this at the start, at the upwind end. The builder wants
+/// about a soccer field of open space downwind.
+const SITE_HALF_M: [f64; 2] = [38.0, 22.0];
+/// A held balloon never gets as high as anything above this.
+const HIGH_M: f64 = 18.0;
 /// The trees stand on a rectangle around it.
 const TREES_HALF_M: [f64; 2] = [61.0, 43.0];
 const TREE_APART_M: f64 = 8.5;
@@ -34,14 +39,11 @@ pub const ARM_HALF_M: f64 = 4.5;
 pub const ARM_DROP_M: f64 = 4.0;
 const SAG_M: f64 = 3.5;
 const WIRE_PIECES: usize = 12;
-pub const GOAL_HALF_WIDTH_M: f64 = 3.66;
-pub const GOAL_HEIGHT_M: f64 = 2.44;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Tree,
     LightPole,
-    Goal,
     PowerLine,
 }
 
@@ -82,6 +84,43 @@ pub fn launch_place(place: DVec2) -> DVec3 {
     place.clamp(-most, most).extend(0.0)
 }
 
+/// How far it is from here, this way, to the edge of a rectangle around the origin.
+fn to_edge_m(from: DVec3, way: DVec3, half_m: [f64; 2]) -> f64 {
+    let along = |from: f64, way: f64, half_m: f64| {
+        if way == 0.0 {
+            f64::INFINITY
+        } else {
+            half_m / way.abs() - from / way
+        }
+    };
+    along(from.x, way.x, half_m[0]).min(along(from.y, way.y, half_m[1]))
+}
+
+/// Where the mouth of the balloon lies at the start, with the wind from this way.
+pub fn site(upwind: DVec3) -> DVec3 {
+    upwind * to_edge_m(DVec3::ZERO, upwind, SITE_HALF_M)
+}
+
+/// How far the balloon can be walked this way from here.
+pub fn room_m(from: DVec3, way: DVec3) -> f64 {
+    to_edge_m(from, way, LAUNCH_HALF_M).max(0.0)
+}
+
+/// What is within `reach_m` of the straight line between two places, seen from above, and is not behind
+/// someone who goes this way. Leaves out what hangs high up.
+pub fn in_the_way(rods: &[Rod], from: DVec3, to: DVec3, way: DVec3, reach_m: f64) -> Option<Kind> {
+    let flat = |p: DVec3| p.truncate();
+    let line = flat(to - from);
+    rods.iter()
+        .filter(|rod| rod.a.z.min(rod.b.z) < HIGH_M && (rod.a - from).dot(way) > 0.0)
+        .find(|rod| {
+            let t =
+                (flat(rod.a - from).dot(line) / line.length_squared().max(1e-12)).clamp(0.0, 1.0);
+            flat(rod.a - from).distance(line * t) - rod.radius_m < reach_m
+        })
+        .map(|rod| rod.kind)
+}
+
 pub fn trees() -> Vec<Tree> {
     let [x, y] = TREES_HALF_M;
     let corners = [[-x, -y], [x, -y], [x, y], [-x, y]].map(|[x, y]| DVec3::new(x, y, 0.0));
@@ -107,14 +146,6 @@ pub fn trees() -> Vec<Tree> {
 /// Foot and top of each light pole.
 pub fn light_poles() -> [[DVec3; 2]; 4] {
     POLES_M.map(|[x, y]| [0.0, POLE_HEIGHT_M].map(|z| DVec3::new(x, y, z)))
-}
-
-/// Corner points of each goal, from foot to foot.
-pub fn goals() -> [[DVec3; 4]; 2] {
-    [-1.0, 1.0].map(|end| {
-        let (w, h) = (GOAL_HALF_WIDTH_M, GOAL_HEIGHT_M);
-        [[-w, 0.0], [-w, h], [w, h], [w, 0.0]].map(|[y, z]| DVec3::new(end * PITCH_HALF_M[0], y, z))
-    })
 }
 
 /// The foot of every tower, from south to north.
@@ -151,7 +182,7 @@ pub fn wires() -> Vec<Vec<DVec3>> {
 }
 
 /// Everything that can be hit.
-pub fn obstacles() -> Vec<Rod> {
+pub fn obstacles(p: &Params) -> Vec<Rod> {
     let mut rods = Vec::new();
     let mut add = |kind, a, b, radius_m| {
         rods.push(Rod {
@@ -169,11 +200,6 @@ pub fn obstacles() -> Vec<Rod> {
     for [foot, top] in light_poles() {
         add(Kind::LightPole, foot, top, 0.15);
     }
-    for goal in goals() {
-        for piece in goal.windows(2) {
-            add(Kind::Goal, piece[0], piece[1], 0.06);
-        }
-    }
     for foot in towers() {
         let top = foot + DVec3::Z * TOWER_HEIGHT_M;
         let arm = top - DVec3::Z * ARM_DROP_M;
@@ -190,6 +216,11 @@ pub fn obstacles() -> Vec<Rod> {
             add(Kind::PowerLine, piece[0], piece[1], 0.02);
         }
     }
+    rods.retain(|rod| match rod.kind {
+        Kind::Tree => p.trees,
+        Kind::LightPole => p.light_poles,
+        Kind::PowerLine => p.power_line,
+    });
     rods
 }
 
@@ -224,7 +255,7 @@ mod tests {
             // Out of the person's way.
             assert!(walkable(tree.foot).distance(tree.foot) > tree.radius_m);
         }
-        for rod in obstacles() {
+        for rod in obstacles(&Params::assumed_launch()) {
             let height_m = rod.a.z.max(rod.b.z) + rod.radius_m;
             assert!(height_m < 31.5, "{rod:?}");
             if rod.kind == Kind::PowerLine {
@@ -233,6 +264,35 @@ mod tests {
         }
         let lowest = wires().concat().iter().map(|p| p.z).fold(99.0, f64::min);
         assert!((22.0..24.0).contains(&lowest), "{lowest} m");
+    }
+
+    #[test]
+    fn there_is_a_field_of_open_ground_downwind() {
+        for (x, y, wanted_m) in [
+            (1.0, 0.0, 90.0),
+            (-1.0, 0.0, 90.0),
+            (0.0, 1.0, 60.0),
+            (0.6, 0.8, 70.0),
+        ] {
+            let way = DVec3::new(x, y, 0.0);
+            let from = site(-way);
+            let clear = |m: f64| {
+                in_the_way(
+                    &obstacles(&Params::assumed_launch()),
+                    from,
+                    from + way * m,
+                    way,
+                    3.0,
+                )
+            };
+            assert!(
+                clear(wanted_m - 5.0).is_none(),
+                "{:?} within {wanted_m} m",
+                clear(wanted_m)
+            );
+            assert!(clear(wanted_m + 25.0).is_some());
+            assert!(room_m(from, -way) > 8.0);
+        }
     }
 
     #[test]

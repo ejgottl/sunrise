@@ -15,8 +15,8 @@ Only the launch, not the flight afterwards:
 3. The air expands and the balloon fills out.
 4. The balloon lifts off, carrying its box.
 
-The setting is a soccer field with trees around it and a power line further away. A setting
-turns them off, which leaves an open, grassy field.
+The setting is a soccer field with trees and light poles around it and a power line further away. Each of
+them can be turned off.
 
 ## Controls
 
@@ -92,6 +92,15 @@ Answers after version 0.4.1:
 - The five gores are cut from 30 x 12 ft sheets, along a sine wave. That gives
   106 m² of film, as on a sphere 5.8 m across.
 
+Answers after version 0.5.0:
+
+- The purpose is for teachers and students to get to know how a launch looks, and how wind and sun
+  decide whether it works.
+- The places of the light poles and the power line are good, but they should be optional. No goals.
+- Open space wanted downwind: about a soccer field.
+- When the balloon heads for something while it is still held, they stop.
+- The whole envelope, with charcoal, tape and hoop, weighs about 1.8 to 2 kg. See "Accuracy".
+
 Seen in the builder's launch photos and in a
 [360° video of a launch](https://www.youtube.com/watch?v=yMwqHu4X98M):
 
@@ -166,8 +175,6 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
 - Break the line to the box when it is pulled too hard.
 - A control for the height of the field. It is fixed at 1,600 m, where the air is thinner and lifts
   about 17 % less than at sea level.
-- Choosing where the tarp lies. In more than about 2 m/s the balloon is hard to walk upwind, so it
-  would help to fill it at the upwind end of the field.
 - The end of the flight, when the balloon is cut down. As the builder describes it, the main line between
   the parachute and the envelope lets go. A second line, fixed to the very top of the envelope, then
   catches it, so that it turns upside down and the air drains out. That line runs down inside the
@@ -234,7 +241,7 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
 - The 175 kg or so of air in and around the balloon is what makes it move slowly.
   It is included as inertia.
 - Wind is steady and slower near the ground.
-- Trees, light poles, goals and the power line are rods with round ends, in `field.rs`. The launch ends
+- Trees, light poles and the power line are rods with round ends, in `field.rs`. The launch ends
   as soon as the film, the line or the box comes within 0.3 m of one. The launch cord can touch them.
   They do not change the wind, and their shade does not cool the balloon.
 - Asked to go somewhere, Ray sets out once the balloon carries itself and its film is 1.7 m off the
@@ -247,7 +254,12 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
   always go with the wind, and then dragged the film over the grass from 3 m/s on.
 - At the launch Ray runs with the wind, wherever the last request was. Asked again during
   the run, Ray goes that way instead, at 1.3 to 2.5 m/s.
-- Ray can be sent anywhere on the field in front of the goals.
+- Ray can be sent anywhere on the field.
+- The tarp lies at the upwind end of the field, for the wind there is at the start, or in the middle if
+  that is turned off. That leaves 90 m or more up to the trees in a wind along the field, and 60 m across it.
+- Ray stops when the balloon, still held, would otherwise come within a metre of something. It is taken
+  to hang downwind of where Ray would come to a stop, level with the hand in 2 m/s or more. Ray then holds
+  on, and launches again only after being sent somewhere else. "Let go now" always works.
 - Ray stays on the field, and lets the cord out on reaching its edge.
 - The predicted path comes from a much simpler model in `forecast.rs`: one heavy lump of air with the
   drag of a sphere, and a box on a line below it. Ray walks by the same rules in both. It takes about
@@ -281,9 +293,15 @@ In one launch the balloon bounced on the cord as it was let go, and the box went
 up, when the prediction had said 58 m, and 70 m as it was let go. So the path turns orange when it
 passes anything by less than 8 m.
 
-Walking upwind first makes room. In 2 m/s from the west, a launch from the tarp is caught on the
-goal. After walking to 25 m west of the middle it clears the trees by about 20 m, and lifts off after
-10:50. The prediction made while the balloon was being filled said 6 m, so it is careful in this case.
+Where the launch starts decides most. Full launches in full sun, with the wind from the west:
+
+| Wind | From the upwind end | From the middle |
+|---|---|---|
+| 0.5 m/s | clear | |
+| 1 m/s | clear, lifts off after 9:44 | |
+| 2 m/s | clear | caught in the trees |
+| 2 m/s, first walked to the upwind end | | clear, lifts off after 11:51 |
+| 3, 4 and 5 m/s | caught in the trees | |
 
 The time until lift-off was compared with what the builder said, about 15 minutes with sunny skies
 and no wind, and not standing up under heavy cloud:
@@ -306,6 +324,11 @@ agreement does not prove the model.
 Until 0.4.1 the envelope weighed 2 kg, as the builder first said, in air as dense as at sea level, and
 lifted off after 12:41. With 2 kg at 1,600 m it takes more than 16 minutes, so the two do not go
 together. The builder's later figure for the film makes it about 1 kg.
+
+The builder has since said again that the whole envelope weighs 1.8 to 2 kg, charcoal included. With
+1.9 kg, no wind and 1000 W/m², a balloon filled to 75 % instead of 60 % lifts off 4 minutes after it stands,
+as the builder says. Filling takes 7 minutes then, unless more air gets in through the hoop. So both can be
+right if the balloon is fuller than assumed here. Not changed yet.
 
 Version 0.3.0 had a fault: at 2.5 m/s of wind the balloon emptied, and the simulator stopped. Laid
 flat, the hoop could turn over as it was let go, and then the wind no longer held the air in. The hoop
@@ -393,8 +416,6 @@ with the air inside 16 °C warmer than outside.
 
 ## Open questions
 
-- What does the whole envelope weigh on a scale, and how much of that is charcoal?
-- How full is the balloon when the fan is switched off?
-- How much open space does the builder want downwind, and what do they do when the balloon, still held,
-  heads for something?
-- Where are the light poles and the power line, and how tall are the poles?
+- How full is the balloon when the fan is switched off? With the envelope at 1.8 to 2 kg, about 75 % fits
+  the times better than 60 %.
+- How much of the envelope's weight is charcoal, or is there something else?

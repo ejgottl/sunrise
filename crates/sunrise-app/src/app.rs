@@ -194,7 +194,6 @@ fn name(kind: Kind) -> &'static str {
     match kind {
         Kind::Tree => "a tree",
         Kind::LightPole => "a light pole",
-        Kind::Goal => "a goal",
         Kind::PowerLine => "the power line",
     }
 }
@@ -449,8 +448,11 @@ impl App {
         );
         let r = self.stage.world.readout();
         let holding = matches!(r.phase, Phase::Heating | Phase::Launching);
-        let ready = r.phase == Phase::Heating && r.lift_kg > r.weight_kg;
-        let text = if ready { "Launch now" } else { "Let go now" };
+        let text = if self.stage.world.can_launch() {
+            "Launch now"
+        } else {
+            "Let go now"
+        };
         if ui.add_enabled(holding, egui::Button::new(text)).clicked() {
             self.timeline.change(self.inputs, true);
             self.playing = true;
@@ -503,6 +505,9 @@ impl App {
                 name(hit.kind),
                 (hit.place - from).truncate().length()
             ),
+            _ if let Some(kind) = path.stops => {
+                format!("Ray has to stop before {}.", name(kind))
+            }
             _ if !path.gets_away => "Not expected to climb away: too little lift.".to_owned(),
             (None, Some((kind, gap_m))) if path.is_close() => format!(
                 "Might just clear everything: {:.0} m from {}.",
@@ -574,9 +579,12 @@ impl App {
     fn settings(&mut self, ui: &mut egui::Ui) {
         ui.small("The starting size and weights are a real school balloon's.");
         let before = self.next.clone();
+        ui.checkbox(&mut self.next.trees, "Trees");
+        ui.checkbox(&mut self.next.light_poles, "Light poles");
+        ui.checkbox(&mut self.next.power_line, "Power line");
         ui.checkbox(
-            &mut self.next.obstacles,
-            "Trees, light poles and a power line",
+            &mut self.next.at_upwind_end,
+            "Fill at the upwind end of the field",
         );
         ui.label("Balloon diameter");
         ui.add(
@@ -661,6 +669,10 @@ impl App {
                 let too_low = self.stage.world.too_low_to_walk();
                 let windy = self.inputs.controls.wind_speed_m_s > 2.2; // measured, in full sun
                 let text = match needed {
+                    _ if let Some(kind) = self.stage.world.stopped_for() => format!(
+                        "Ray stopped, because the balloon was heading for {}. Click the grass further upwind to walk it back there, or try again with less wind.",
+                        name(kind)
+                    ),
                     Some(needed) if too_low && coming >= needed && windy => {
                         "Ray waits for the balloon to rise, or its film would drag over the grass. In this much wind it may never rise enough. Press “Launch now” once there is enough lift, to go from here.".to_owned()
                     }
@@ -718,7 +730,6 @@ impl App {
                     Kind::PowerLine => "The balloon is caught in the power line. Keep well away, and call the power company. Press “Start again” for another try.",
                     Kind::Tree => "The balloon is caught in a tree. More lift, less wind or a start further upwind would have helped. Press “Start again” for another try.",
                     Kind::LightPole => "The balloon is caught on a light pole. More lift, less wind or a start further upwind would have helped. Press “Start again” for another try.",
-                    Kind::Goal => "The balloon is caught on a goal. More lift, less wind or a start further upwind would have helped. Press “Start again” for another try.",
                 };
                 ("Caught!", what.to_owned())
             }

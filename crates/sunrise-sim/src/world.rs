@@ -98,6 +98,10 @@ const CLEAR_WITH_WIND_M: f64 = 0.5;
 const CLEAR_TO_GO_ON_WITH_WIND_M: f64 = 0.2;
 const CLEAR_TO_WALK_FAST_M: f64 = 1.5;
 const CLEAR_TO_WALK_M: f64 = 1.0;
+/// The builder stops if the balloon, still held, heads for something. This much is left between them. And
+/// this much wind holds the balloon almost level with the hand.
+const STAYS_CLEAR_M: f64 = 1.0;
+const BLOWN_OVER_BY_M_S: f64 = 2.0;
 /// Slowest part of the full pace, so that the walk always ends.
 const SLOWEST_PACE: f64 = 0.2;
 /// How long it takes to pick up the box, and to put it down again.
@@ -116,7 +120,7 @@ const BOX_ASIDE_M: f64 = 0.9;
 /// Once there is enough lift, the person walks with the wind, which takes it off the balloon, so that it
 /// climbs and straightens overhead. The builder: "walking, jogging or running". A jog, at most:
 const JOG_M_S: f64 = 2.5;
-const JOG_OFF_M_S2: f64 = 0.5;
+pub(crate) const JOG_OFF_M_S2: f64 = 0.5;
 /// Goes this much faster or slower than the wind for each metre the balloon is ahead or behind.
 const KEEP_UNDER_PER_S: f64 = 0.5;
 /// It counts as overhead while the cord leans by less than this, sideways per height, for this long.
@@ -239,6 +243,8 @@ pub struct World {
     hoop_shape: Vec<DVec2>,
     /// Where the mouth points lay before being picked up.
     mouth_on_grass: Vec<DVec3>,
+    /// Where the mouth was at the start.
+    site: DVec3,
     upwind_at_start: DVec3,
     /// The side of the tarp the person works on. Follows the wind.
     upwind: DVec3,
@@ -291,6 +297,8 @@ pub struct World {
     /// Shared between copies, like the envelope. Empty for an open field.
     obstacles: Arc<[Rod]>,
     hit: Option<Hit>,
+    /// What the person stopped for, and what they had been asked to do then.
+    stopped: Option<(Kind, Steer)>,
 }
 
 /// The walk with the wind, once there is enough lift.
@@ -394,13 +402,23 @@ pub fn wind_at(c: &Controls, height_m: f64) -> DVec3 {
     c.wind_speed_m_s * factor * DVec3::new(c.wind_heading_rad.cos(), c.wind_heading_rad.sin(), 0.0)
 }
 
-/// How far the balloon is walked upwind before the launch.
-fn room_for_launch_m(c: &Controls) -> f64 {
-    if c.wind_speed_m_s <= WALK_UP_TO_WIND_M_S {
-        ROOM_FOR_LAUNCH_S * c.wind_speed_m_s
-    } else {
-        0.0
+/// What a held balloon would run into if the person, who goes this fast, slowed down by `slows_m_s2`
+/// from here on. The wind holds it downwind of them.
+pub(crate) fn heads_for(
+    p: &Params,
+    obstacles: &[Rod],
+    (spot, velocity, slows_m_s2): (DVec3, DVec3, f64),
+    wind: DVec3,
+    cord_m: f64,
+) -> Option<Kind> {
+    if velocity == DVec3::ZERO {
+        return None;
     }
+    let stop = spot + velocity * (velocity.length() / (2.0 * slows_m_s2));
+    let long_m = cord_m + World::cords_drop_m(p) + forecast::HOOP_BELOW * p.diameter_m;
+    let leans = wind.normalize_or_zero() * (wind.length() / BLOWN_OVER_BY_M_S).min(1.0);
+    let wide_m = 0.5 * p.diameter_m + STAYS_CLEAR_M;
+    field::in_the_way(obstacles, spot, stop + leans * long_m, velocity, wide_m)
 }
 
 impl World {
@@ -495,6 +513,15 @@ impl World {
             }
         }
 
+        let site = if params.at_upwind_end {
+            field::site(-downwind)
+        } else {
+            DVec3::ZERO
+        };
+        for p in &mut pos {
+            *p += site;
+        }
+
         let volume_m3 = volume(&pos, envelope.closed_surface());
         let gas_kg = volume_m3 * air_density(params.air_temperature_k, params.air_pressure_pa);
         let heat = Heat {
@@ -517,6 +544,7 @@ impl World {
             links,
             hoop_shape,
             mouth_on_grass,
+            site,
             upwind_at_start: -downwind,
             upwind: -downwind,
             cord_m: SHORT_CORD_M.min(params.launch_cord_m),
@@ -549,12 +577,9 @@ impl World {
             stalled_s: 0.0,
             air_in_kg: 0.0,
             air_out_kg: 0.0,
-            obstacles: if params.obstacles {
-                field::obstacles().into()
-            } else {
-                Arc::new([])
-            },
+            obstacles: field::obstacles(&params).into(),
             hit: None,
+            stopped: None,
             envelope: Arc::new(envelope),
             params,
         };
@@ -596,6 +621,11 @@ impl World {
         self.box_corners().iter().sum::<DVec3>() / 8.0
     }
 
+    /// Where the mouth of the balloon was when the launch was set up.
+    pub fn site(&self) -> DVec3 {
+        self.site
+    }
+
     /// Unit vector from the balloon towards the wind when the launch was set up.
     pub fn upwind_at_start(&self) -> DVec3 {
         self.upwind_at_start
@@ -606,9 +636,19 @@ impl World {
         DVec3::new(e.cos() * a.cos(), e.cos() * a.sin(), e.sin())
     }
 
-    /// Starts the launch walk. Without enough lift for it, or if it has begun, lets go at once.
+    /// Whether there is enough lift, and nothing in the way, to start the launch walk.
+    pub fn can_launch(&self) -> bool {
+        self.phase == Phase::Heating && self.lift_kg() > self.weight_kg() && self.stopped.is_none()
+    }
+
+    /// What the person stopped for, if the balloon was heading for something while they held it.
+    pub fn stopped_for(&self) -> Option<Kind> {
+        self.stopped.filter(|_| self.on_cord()).map(|s| s.0)
+    }
+
+    /// Starts the launch walk. If that is not possible, or if it has begun, lets go at once.
     pub fn launch(&mut self) {
-        if self.phase == Phase::Heating && self.lift_kg() > self.weight_kg() {
+        if self.can_launch() {
             self.asked_before = None; // a place asked for just now was for before the launch
             self.enter(Phase::Launching);
         } else {
@@ -697,7 +737,7 @@ impl World {
     }
 
     pub fn tarp_middle(&self) -> DVec3 {
-        -self.upwind_at_start * MOUTH_FROM_MIDDLE_M
+        self.site - self.upwind_at_start * MOUTH_FROM_MIDDLE_M
     }
 
     /// The place on the tarp where the mouth is held while filling.
@@ -749,9 +789,41 @@ impl World {
         self.carried > 0.0
     }
 
+    /// How far the balloon is walked upwind before the launch.
+    fn room_for_launch_m(&self, c: &Controls) -> f64 {
+        if c.wind_speed_m_s > WALK_UP_TO_WIND_M_S {
+            return 0.0;
+        }
+        let from = self.mouth_place() + self.upwind * CORD_HAND_UPWIND_M;
+        (ROOM_FOR_LAUNCH_S * c.wind_speed_m_s).min(field::room_m(from, self.upwind))
+    }
+
+    /// What the person goes by: after stopping for something, only what they are asked after that.
+    fn steer(&self, controls: &Controls) -> Steer {
+        if self.stopped.is_some() {
+            Steer::Way(DVec2::ZERO)
+        } else {
+            controls.steer
+        }
+    }
+
+    /// Stops walking, because the balloon heads for something.
+    fn stop_for(&mut self, kind: Kind, controls: &Controls) {
+        self.stopped = Some((kind, controls.steer));
+        if self.phase == Phase::Launching {
+            self.place = Some(self.launch.spot);
+            self.velocity = self.launch.velocity;
+            self.enter(Phase::Heating);
+        }
+    }
+
     /// Walks round the tarp as the wind turns, taking the box along. Once the balloon carries
     /// itself, lets the cord out and walks it upwind.
     fn tend(&mut self, controls: &Controls, dt: f64) {
+        let asks = !matches!(controls.steer, Steer::Unasked | Steer::Way(DVec2::ZERO));
+        if asks && self.stopped.is_some_and(|s| s.1 != controls.steer) {
+            self.stopped = None;
+        }
         match self.phase {
             Phase::Launching => return self.walk_along(controls, dt),
             Phase::Released | Phase::Finished => return,
@@ -790,7 +862,7 @@ impl World {
                 self.walk_as_asked(controls, ready, dt);
                 return self.place_box(turn);
             }
-            let left_m = room_for_launch_m(controls) - self.walked_m;
+            let left_m = self.room_for_launch_m(controls) - self.walked_m;
             let to_go = left_m > 0.01;
             let clear_m = self.lowest_film_m();
             let clear = clear_m > self.clear_to_go_m(false);
@@ -825,9 +897,15 @@ impl World {
             self.velocity = self.upwind * self.walk_m_s + along * self.turn_m_s;
         }
         self.place = Some(here);
-        let (way, far_m) = way(controls.steer, here).unwrap_or_default();
-        let to_go = way != DVec3::ZERO && far_m > THERE_M;
         let wind = wind_at(controls, self.balloon_centre().z);
+        let walk = (here, self.velocity, SLOW_DOWN_M_S2);
+        if self.stopped.is_none()
+            && let Some(kind) = heads_for(&self.params, &self.obstacles, walk, wind, self.cord_m)
+        {
+            self.stop_for(kind, controls);
+        }
+        let (way, far_m) = way(self.steer(controls), here).unwrap_or_default();
+        let to_go = way != DVec3::ZERO && far_m > THERE_M;
         let clear_m = self.lowest_film_m();
         let with_wind = with_wind(wind, way);
         let clear = clear_m > self.clear_to_go_m(with_wind);
@@ -853,6 +931,8 @@ impl World {
             SET_OFF_M_S2
         } else if goes {
             GENTLY_M_S2
+        } else if self.velocity.length() > WALK_M_S {
+            JOG_OFF_M_S2 // after a launch that was called off
         } else {
             SLOW_DOWN_M_S2
         };
@@ -904,7 +984,7 @@ impl World {
         let steer = match self.phase {
             Phase::Launching => self.asked_at_launch(controls),
             Phase::Released | Phase::Finished => return None,
-            _ => controls.steer,
+            _ => self.steer(controls),
         };
         let Steer::To(place) = steer else {
             return None;
@@ -923,6 +1003,11 @@ impl World {
         let carries_box = self.box_pull_n > self.params.payload_mass_kg * GRAVITY_M_S2;
         let wind = wind_at(controls, self.balloon_centre().z);
         self.launch.steer = self.asked_at_launch(controls);
+        let walk = (self.launch.spot, self.launch.velocity, JOG_OFF_M_S2);
+        if let Some(kind) = heads_for(&self.params, &self.obstacles, walk, wind, self.cord_m) {
+            self.stop_for(kind, controls);
+            return self.place_box(DQuat::IDENTITY);
+        }
         self.launch.step(wind, cord, goes, carries_box, dt);
         self.cord_m = self.launch.cord_m(self.cord_m, &self.params, dt);
         self.place_box(DQuat::IDENTITY);
@@ -1029,6 +1114,9 @@ impl World {
     pub fn forecast(&self, controls: &Controls) -> Option<Forecast> {
         let p = &self.params;
         let held = self.on_cord();
+        if let Some(kind) = self.stopped_for() {
+            return Some(Forecast::stopped(self.box_centre(), kind));
+        }
         // Once the person is on the way, there is no more waiting for spare lift.
         let needed_kg = if self.phase == Phase::Launching {
             self.weight_kg()
@@ -1110,7 +1198,7 @@ impl World {
             start.cord_m = p.launch_cord_m;
             let here = self.place.unwrap_or(from_tarp(self.walked_m));
             stand(&mut start, here);
-            let room_m = room_for_launch_m(controls);
+            let room_m = self.room_for_launch_m(controls);
             let goal = match controls.steer {
                 Steer::To(place) => Some(field::launch_place(place)),
                 Steer::Unasked if self.place.is_none() && room_m > self.walked_m => {
@@ -1302,8 +1390,9 @@ impl World {
                 }
             }
             Phase::Heating => {
-                let enough =
-                    self.lift_kg() > self.weight_kg() + self.params.release_spare_kg && !self.walks;
+                let enough = self.lift_kg() > self.weight_kg() + self.params.release_spare_kg
+                    && !self.walks
+                    && self.stopped.is_none();
                 self.ready_time_s = if enough { self.ready_time_s + dt } else { 0.0 };
                 if controls.auto_release && self.ready_time_s >= RELEASE_DELAY_S {
                     self.enter(Phase::Launching);
@@ -1763,6 +1852,14 @@ mod tests {
     use super::*;
     use crate::FRAME_DT_S;
 
+    /// Places in these tests are as seen from the mouth of the balloon.
+    fn in_the_middle() -> Params {
+        Params {
+            at_upwind_end: false,
+            ..Params::assumed_launch()
+        }
+    }
+
     fn calm() -> Controls {
         Controls {
             wind_speed_m_s: 0.0,
@@ -1807,7 +1904,7 @@ mod tests {
 
     /// Comfortably warm enough to fly, for any size of balloon.
     fn warm() -> f64 {
-        1.5 * World::warmth_needed(&Params::assumed_launch()).unwrap()
+        1.5 * World::warmth_needed(&in_the_middle()).unwrap()
     }
 
     fn set_temperature(world: &mut World, extra_k: f64) {
@@ -1838,7 +1935,7 @@ mod tests {
             wind_speed_m_s: 1.0,
             ..calm()
         };
-        let mut world = ready(Params::assumed_launch(), &controls, 4.0);
+        let mut world = ready(in_the_middle(), &controls, 4.0);
         assert!(!world.fan_runs(&controls), "the fan runs on");
         run_at(&mut world, &controls, 4.0, 20.0);
         assert_eq!(world.walked_m, 0.0, "it cannot carry itself yet");
@@ -1862,7 +1959,7 @@ mod tests {
                         wind_speed_m_s,
                         ..calm()
                     };
-                    let mut world = ready(Params::assumed_launch(), &controls, 8.0);
+                    let mut world = ready(in_the_middle(), &controls, 8.0);
                     let mut lowest_m = f64::INFINITY;
                     // Warms up slowly, as in the sun, so that it sets out as early as it ever does.
                     for i in 0..240 {
@@ -1892,7 +1989,7 @@ mod tests {
             wind_speed_m_s: 2.5,
             ..calm()
         };
-        let mut world = ready(Params::assumed_launch(), &controls, 1.0);
+        let mut world = ready(in_the_middle(), &controls, 1.0);
         run_at(&mut world, &controls, 1.0, 120.0);
         let part = world.volume_m3 / world.envelope.full_volume_m3;
         assert!(part > 0.5 * EMPTY_FRACTION, "{part} full");
@@ -1906,7 +2003,7 @@ mod tests {
         };
         let params = Params {
             filling_opening: 1.0,
-            ..Params::assumed_launch()
+            ..in_the_middle()
         };
         let mut world = World::new(params, &controls);
         run(&mut world, &controls, 120.0);
@@ -1929,7 +2026,7 @@ mod tests {
                         wind_speed_m_s,
                         ..calm()
                     };
-                    let mut world = ready(Params::assumed_launch(), &controls, 9.0);
+                    let mut world = ready(in_the_middle(), &controls, 9.0);
                     run_at(&mut world, &controls, 9.0, 30.0);
                     assert!(!world.hoop_turned_over(), "at {wind_speed_m_s} m/s");
                     let part = world.warm_m3() / world.envelope.full_volume_m3;
@@ -1944,7 +2041,7 @@ mod tests {
         // Small ones empty within seconds when the wind turns round as the filling starts.
         let small = Params {
             diameter_m: 1.5,
-            ..Params::assumed_launch()
+            ..in_the_middle()
         };
         let no_fan = Params {
             fan_pressure_pa: 0.0,
@@ -1977,7 +2074,7 @@ mod tests {
         };
         let params = Params {
             filling_opening: 1.0,
-            ..Params::assumed_launch()
+            ..in_the_middle()
         };
         let mut world = World::new(params, &controls);
         while world.gas_volume() < 0.42 * world.envelope.full_volume_m3 {
@@ -1996,7 +2093,7 @@ mod tests {
                 s.spawn(move || {
                     let params = Params {
                         diameter_m,
-                        ..Params::assumed_launch()
+                        ..in_the_middle()
                     };
                     let controls = Controls {
                         wind_speed_m_s,
@@ -2024,7 +2121,7 @@ mod tests {
         for tenths in 15..=80 {
             let params = Params {
                 diameter_m: f64::from(tenths) / 10.0,
-                ..Params::assumed_launch()
+                ..in_the_middle()
             };
             let (behind_m, aside_m) = World::box_from_hand_m(&params);
             let up_m = CORD_HAND_HEIGHT_M - params.box_size_m;
@@ -2054,7 +2151,12 @@ mod tests {
                         auto_release: true,
                         ..calm()
                     };
-                    let mut world = ready(Params::assumed_launch(), &controls, 9.0);
+                    let params = Params {
+                        trees: false,
+                        light_poles: false,
+                        ..in_the_middle()
+                    };
+                    let mut world = ready(params, &controls, 9.0);
                     let warm = 1.1 * World::warmth_needed(&world.params).unwrap();
                     while world.phase == Phase::Heating {
                         run_at(&mut world, &controls, warm, 0.1);
@@ -2101,8 +2203,10 @@ mod tests {
             steer: Steer::Unasked,
         };
         let params = Params {
-            obstacles,
-            ..Params::assumed_launch()
+            trees: obstacles,
+            light_poles: obstacles,
+            power_line: obstacles,
+            ..in_the_middle()
         };
         (ready(params, &controls, 14.0), controls)
     }
@@ -2144,10 +2248,13 @@ mod tests {
 
     #[test]
     fn a_balloon_that_drifts_into_the_trees_is_caught_as_forecast() {
-        let (mut world, controls) = about_to_launch(2.0, 0.5 * std::f64::consts::PI, true);
-        while world.phase != Phase::Released {
+        let (mut world, controls) = about_to_launch(3.0, 0.5 * std::f64::consts::PI, true);
+        // Let go too early, before the person stops for the trees.
+        while !(world.phase == Phase::Launching && world.phase_time_s > 2.0) {
             world.step(&controls);
+            assert!(world.time_s < 500.0, "no launch");
         }
+        world.release();
         let expected = world.forecast(&controls).unwrap().hit.expect("too close");
         while world.phase != Phase::Finished {
             world.step(&controls);
@@ -2162,6 +2269,32 @@ mod tests {
         let before = world.box_centre();
         world.step(&controls);
         assert_eq!(world.box_centre(), before, "nothing moves any more");
+    }
+
+    #[test]
+    fn the_person_stops_before_the_balloon_they_hold_hits_something() {
+        let (mut world, mut controls) = about_to_launch(2.0, 0.5 * std::f64::consts::PI, true);
+        // Too near to the trees in the north.
+        let near = DVec2::new(5.0, 20.0);
+        controls.steer = Steer::To(near);
+        world.place = Some(near.extend(0.0));
+        let expected = world.forecast(&controls).expect("warm enough");
+        assert_eq!(expected.stops, Some(Kind::Tree));
+        while world.stopped_for().is_none() {
+            world.step(&controls);
+            assert!(world.time_s < 500.0, "never stopped, {:?}", world.phase);
+        }
+        run(&mut world, &controls, 20.0);
+        // They hold on to it, and wait for what to do.
+        assert!(world.phase == Phase::Heating && world.hit().is_none());
+        assert_eq!(world.stopped_for(), Some(Kind::Tree));
+        assert!(!world.can_launch());
+        let hand = world.cord_hand();
+        run(&mut world, &controls, 3.0);
+        assert_eq!(hand, world.cord_hand());
+        controls.steer = Steer::To(DVec2::new(5.0, -10.0));
+        world.step(&controls);
+        assert!(world.stopped_for().is_none());
     }
 
     #[test]
@@ -2197,7 +2330,7 @@ mod tests {
             ] {
                 s.spawn(move || {
                     let controls = asked(wind, Steer::To(to));
-                    let mut world = ready(Params::assumed_launch(), &controls, 14.0);
+                    let mut world = ready(in_the_middle(), &controls, 14.0);
                     let early = world.forecast(&controls).expect("warm enough");
                     let mut lowest_m = f64::INFINITY;
                     while world.phase == Phase::Heating {
@@ -2223,7 +2356,7 @@ mod tests {
 
     #[test]
     fn the_person_stops_when_asked_to() {
-        let mut world = ready(Params::assumed_launch(), &asked(1.0, Steer::Unasked), 12.0);
+        let mut world = ready(in_the_middle(), &asked(1.0, Steer::Unasked), 12.0);
         let north = asked(1.0, Steer::Way(DVec2::Y));
         run_at(&mut world, &north, 12.0, 40.0);
         let stop = asked(1.0, Steer::Way(DVec2::ZERO));
@@ -2241,7 +2374,7 @@ mod tests {
             for to in [DVec2::new(-30.0, 0.0), DVec2::new(20.0, 5.0)] {
                 s.spawn(move || {
                     let controls = asked(4.0, Steer::To(to));
-                    let mut world = ready(Params::assumed_launch(), &controls, 14.0);
+                    let mut world = ready(in_the_middle(), &controls, 14.0);
                     let from = world.cord_hand();
                     run(&mut world, &controls, 40.0);
                     assert_eq!(from, world.cord_hand());
@@ -2259,7 +2392,7 @@ mod tests {
     /// Held in this wind, with just enough lift to carry everything.
     fn barely_lifts(controls: &Controls) -> World {
         let mut extra_k = 13.0;
-        let mut world = ready(Params::assumed_launch(), controls, extra_k);
+        let mut world = ready(in_the_middle(), controls, extra_k);
         while world.lift_kg() < world.weight_kg() + 0.05 {
             extra_k += 0.1;
             run_at(&mut world, controls, extra_k, 0.5);
@@ -2298,7 +2431,7 @@ mod tests {
 
     #[test]
     fn a_balloon_without_enough_lift_is_not_expected_to_get_away() {
-        let mut world = ready(Params::assumed_launch(), &calm(), 9.0);
+        let mut world = ready(in_the_middle(), &calm(), 9.0);
         world.launch();
         assert!(world.phase == Phase::Released);
         let forecast = world.forecast(&calm()).expect("let go");
@@ -2322,7 +2455,7 @@ mod tests {
         let end = |later: Option<Steer>| {
             let here = Steer::To(DVec2::new(-1.0, 0.0));
             let mut controls = asked(1.5, here);
-            let mut world = ready(Params::assumed_launch(), &controls, 14.0);
+            let mut world = ready(in_the_middle(), &controls, 14.0);
             while world.phase != Phase::Released {
                 if world.phase == Phase::Launching && world.box_carried() {
                     controls.steer = later.unwrap_or(here);
@@ -2341,10 +2474,10 @@ mod tests {
 
     #[test]
     fn without_enough_lift_the_box_is_let_go_at_once() {
-        let mut world = ready(Params::assumed_launch(), &calm(), 9.0);
+        let mut world = ready(in_the_middle(), &calm(), 9.0);
         world.launch();
         assert!(world.phase == Phase::Released);
-        let mut world = ready(Params::assumed_launch(), &calm(), warm());
+        let mut world = ready(in_the_middle(), &calm(), warm());
         run_at(&mut world, &calm(), warm(), 5.0);
         world.launch();
         assert!(world.phase == Phase::Launching, "{:?}", world.phase);
@@ -2358,7 +2491,7 @@ mod tests {
             wind_speed_m_s: 1.0,
             ..calm()
         };
-        let mut world = ready(Params::assumed_launch(), &controls, 12.0);
+        let mut world = ready(in_the_middle(), &controls, 12.0);
         while !world.box_carried() {
             assert!(world.time_s < 300.0, "never picked up the box");
             run_at(&mut world, &controls, 12.0, 0.1);
@@ -2374,14 +2507,14 @@ mod tests {
                 wind_speed_m_s,
                 ..calm()
             };
-            let world = World::new(Params::assumed_launch(), &controls);
+            let world = World::new(in_the_middle(), &controls);
             assert_eq!(world.fan_runs(&controls), fan, "{wind_speed_m_s} m/s");
         }
     }
 
     #[test]
     fn pressure_on_the_film_adds_up_to_archimedes() {
-        let mut world = ready(Params::assumed_launch(), &calm(), 20.0);
+        let mut world = ready(in_the_middle(), &calm(), 20.0);
         world.vel.fill(DVec3::ZERO);
         world.volume_m3 = volume(&world.pos, world.envelope.closed_surface());
         world.find_boundary();
@@ -2404,7 +2537,7 @@ mod tests {
         // Strong enough not to stall first: without sun, the film is too heavy for the usual fan.
         let params = Params {
             fan_pressure_pa: 4.0,
-            ..Params::assumed_launch()
+            ..in_the_middle()
         };
         let mut world = World::new(params, &calm());
         while !world.filled {
@@ -2428,7 +2561,7 @@ mod tests {
                     // Fills fast, to save time.
                     let params = Params {
                         filling_opening: 1.0,
-                        ..Params::assumed_launch()
+                        ..in_the_middle()
                     };
                     let mut world = World::new(params, &controls);
                     while !world.filled {
@@ -2451,7 +2584,7 @@ mod tests {
 
     #[test]
     fn warm_air_stays_in_the_open_balloon_at_no_extra_pressure() {
-        let mut world = ready(Params::assumed_launch(), &calm(), 12.0);
+        let mut world = ready(in_the_middle(), &calm(), 12.0);
         // Until it has drawn in the cool air below, and stopped swaying.
         run_at(&mut world, &calm(), 12.0, 180.0);
         let inside_kg = |w: &World| w.gas_kg + w.cool_m3 * w.outside_density();
@@ -2481,7 +2614,7 @@ mod tests {
         let params = Params {
             cold_fill_fraction: 0.95,
             fan_pressure_pa: 4.0,
-            ..Params::assumed_launch()
+            ..in_the_middle()
         };
         let mut world = ready(params, &calm(), 9.0);
         run_at(&mut world, &calm(), 9.0, 30.0);
@@ -2500,7 +2633,7 @@ mod tests {
 
     #[test]
     fn air_passes_the_mouth_as_through_any_opening() {
-        let mut world = ready(Params::assumed_launch(), &calm(), 5.0);
+        let mut world = ready(in_the_middle(), &calm(), 5.0);
         let (h, area) = (FRAME_DT_S / 20.0, 0.5);
         for squeeze in [0.999, 1.001] {
             world.gas_kg *= squeeze;
@@ -2521,7 +2654,7 @@ mod tests {
 
     #[test]
     fn rounding_the_hoop_keeps_its_momentum_and_spin() {
-        let mut world = ready(Params::assumed_launch(), &calm(), 5.0);
+        let mut world = ready(in_the_middle(), &calm(), 5.0);
         let momentum =
             |x: &[DVec3], w: &[f64]| x.iter().zip(w).map(|(x, w)| *x / *w).sum::<DVec3>();
         for (k, x) in world.pos[mouth_points()].iter_mut().enumerate() {
@@ -2555,7 +2688,7 @@ mod tests {
             auto_release: true,
             ..calm()
         };
-        let mut world = ready(Params::assumed_launch(), &controls, 0.0);
+        let mut world = ready(in_the_middle(), &controls, 0.0);
         run(&mut world, &controls, 20.0);
         assert_eq!(world.phase, Phase::Heating);
         assert!(world.lift_kg() < 0.01, "lift {} kg", world.lift_kg());
@@ -2568,7 +2701,7 @@ mod tests {
             auto_release: true,
             ..calm()
         };
-        let mut world = ready(Params::assumed_launch(), &controls, warm());
+        let mut world = ready(in_the_middle(), &controls, warm());
         run_at(&mut world, &controls, warm(), 45.0);
         assert_eq!(world.phase, Phase::Released);
         let r = world.readout();
@@ -2592,7 +2725,7 @@ mod tests {
             wind_heading_rad: 2.0,
             ..calm()
         };
-        let mut world = ready(Params::assumed_launch(), &controls, 25.0);
+        let mut world = ready(in_the_middle(), &controls, 25.0);
         run_at(&mut world, &controls, 25.0, 8.0);
         world.release();
         run_at(&mut world, &controls, 25.0, 30.0);
@@ -2610,7 +2743,7 @@ mod tests {
             wind_speed_m_s: 4.0,
             ..calm()
         };
-        let mut world = ready(Params::assumed_launch(), &controls, 15.0);
+        let mut world = ready(in_the_middle(), &controls, 15.0);
         run_at(&mut world, &controls, 15.0, 10.0);
         let stretched = |i: usize| {
             let e = &world.envelope.edges[i];
@@ -2630,7 +2763,7 @@ mod tests {
 
     #[test]
     fn forecasts_agree_with_the_launch() {
-        let params = Params::assumed_launch();
+        let params = in_the_middle();
         let needed = World::warmth_needed(&params).unwrap();
         let mut world = ready(params, &calm(), needed);
         // Long enough to draw in the last of its air.
@@ -2675,7 +2808,7 @@ mod tests {
             ..calm()
         };
         let launch = || {
-            let mut world = World::new(Params::assumed_launch(), &controls);
+            let mut world = World::new(in_the_middle(), &controls);
             run(&mut world, &controls, 15.0);
             world.pos
         };
@@ -2687,7 +2820,7 @@ mod tests {
         let climb = |substeps| {
             let params = Params {
                 substeps,
-                ..Params::assumed_launch()
+                ..in_the_middle()
             };
             let mut world = ready(params, &calm(), warm());
             // Until it hangs still. Otherwise this measures how it happens to be swinging.
@@ -2700,7 +2833,7 @@ mod tests {
             (low, (high - low) / 15.0)
         };
         let (usual, fine) = std::thread::scope(|s| {
-            let [a, b] = [Params::assumed_launch().substeps, 40].map(|n| s.spawn(move || climb(n)));
+            let [a, b] = [in_the_middle().substeps, 40].map(|n| s.spawn(move || climb(n)));
             (a.join().unwrap(), b.join().unwrap())
         });
         println!("height and climb speed: usual {usual:?}, fine {fine:?}");

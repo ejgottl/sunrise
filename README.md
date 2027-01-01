@@ -1,6 +1,6 @@
 # sunrise
 
-**Launch a balloon with sunlight.** Version 0.7.1
+**Launch a balloon with sunlight.** Version 0.8.0
 
 ![A big grey balloon lifts a small blue box off a soccer field, with a person in a straw hat beside it](web/images/preview.jpg)
 

@@ -56,8 +56,12 @@ pub struct Params {
     pub grass_reflectivity: f64,
     /// Sustained friction between the grass and film or box.
     pub grass_friction: f64,
-    /// Whether trees, light poles, goals and a power line stand around the field. See `field`.
-    pub obstacles: bool,
+    /// What stands around the field. See `field`.
+    pub trees: bool,
+    pub light_poles: bool,
+    pub power_line: bool,
+    /// Whether the balloon is filled at the upwind end of the field, or in the middle.
+    pub at_upwind_end: bool,
     /// Numerical: motion steps per 1/60 s. More is more accurate and slower.
     pub substeps: usize,
 }
@@ -141,7 +145,10 @@ impl Params {
             release_spare_kg: 0.3,
             grass_reflectivity: 0.2, // EarthSHAB
             grass_friction: 0.6,
-            obstacles: true,
+            trees: true,
+            light_poles: true,
+            power_line: true,
+            at_upwind_end: true,
             substeps: 20, // with 10, film stretches by 19 % in a 4 m/s wind
         }
     }

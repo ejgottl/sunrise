@@ -1,5 +1,4 @@
-//! What stands still: the trees, light poles and goals around the soccer field, and the power line.
-//! It is turned into triangles once, in world coordinates.
+//! What stands still: the trees and light poles around the soccer field, and the power line. It is turned into triangles once, in world coordinates.
 
 use crate::shapes::{LEAVES, Shapes, WIRE};
 use glam::{DVec3, Vec3, Vec4};
@@ -8,7 +7,6 @@ use sunrise_sim::field::{self, Tree};
 const BARK: Vec4 = Vec4::new(0.12, 0.085, 0.055, 0.0);
 const STEEL: Vec4 = Vec4::new(0.34, 0.36, 0.38, 0.15);
 const LAMP: Vec4 = Vec4::new(0.75, 0.77, 0.78, 0.5);
-const GOAL: Vec4 = Vec4::new(0.85, 0.85, 0.85, 0.3);
 const CABLE: Vec4 = Vec4::new(0.05, 0.05, 0.055, WIRE);
 /// Below the soil, so that nothing floats.
 const ROOT: DVec3 = DVec3::new(0.0, 0.0, -0.1);
@@ -92,20 +90,18 @@ fn tower(shapes: &mut Shapes, foot: DVec3) {
     }
 }
 
-pub fn build() -> Shapes {
+/// All of it, and where the indices of the trees, the light poles and the power line end.
+pub fn build() -> (Shapes, [u32; 3]) {
     let mut shapes = Shapes::default();
+    let mut ends = [0; 3];
     for (n, t) in field::trees().iter().enumerate() {
         tree(&mut shapes, t, n);
     }
+    ends[0] = shapes.indices.len() as u32;
     for pole in field::light_poles() {
         light_pole(&mut shapes, pole);
     }
-    for goal in field::goals() {
-        for ends in goal.windows(2) {
-            let [a, b] = [ends[0], ends[1]].map(|p| p.as_vec3());
-            shapes.capsule(a, b, 0.06, 0.06, GOAL);
-        }
-    }
+    ends[1] = shapes.indices.len() as u32;
     for foot in field::towers() {
         tower(&mut shapes, foot);
     }
@@ -113,5 +109,6 @@ pub fn build() -> Shapes {
         let path: Vec<_> = wire.iter().map(|p| (p.as_vec3(), 0.02)).collect();
         shapes.tube(&path, 4, |_| CABLE);
     }
-    shapes
+    ends[2] = shapes.indices.len() as u32;
+    (shapes, ends)
 }

@@ -14,8 +14,7 @@ struct Globals {
     origin: vec4<f32>,
     // xy middle of the tarp relative to the scene origin, zw from there to the middle of a side.
     tarp: vec4<f32>,
-    // x = height of the scene origin, y = 1 with a soccer field and 0 without, z = texel size in m of
-    // the shadow map for what stands still.
+    // x = height of the scene origin, y = texel size in m of the shadow map for what stands still.
     field: vec4<f32>,
 };
 
@@ -58,7 +57,7 @@ fn in_world(p: vec3<f32>) -> vec3<f32> {
 
 // How much sunlight gets past the trees and poles.
 fn past_field(world: vec3<f32>, normal: vec3<f32>) -> f32 {
-    let p = g.field_sun_view_proj * vec4(in_world(world) + normal * (g.field.z * 2.0), 1.0);
+    let p = g.field_sun_view_proj * vec4(in_world(world) + normal * (g.field.y * 2.0), 1.0);
     let uv = p.xy * vec2(0.5, -0.5) + 0.5;
     let texel = 1.0 / vec2<f32>(textureDimensions(field_shadow_map));
     var sum = 0.0;
@@ -66,7 +65,7 @@ fn past_field(world: vec3<f32>, normal: vec3<f32>) -> f32 {
         let off = vec2(f32(i & 1), f32(i >> 1)) - 0.5;
         sum += textureSampleCompareLevel(field_shadow_map, shadow_sampler, uv + off * texel * 1.5, p.z - 0.0008);
     }
-    let inside = g.field.y > 0.5 && all(uv > vec2(0.0)) && all(uv < vec2(1.0)) && p.z < 1.0;
+    let inside = all(uv > vec2(0.0)) && all(uv < vec2(1.0)) && p.z < 1.0;
     return select(1.0, 0.12 + 0.88 * sum / 4.0, inside);
 }
 
@@ -192,7 +191,7 @@ fn paint(p: vec2<f32>, blur: f32) -> f32 {
     // Thinner than a pixel, a line gets fainter instead of breaking up.
     let share = min(1.0, 2.0 * half / max(blur, 0.001));
     let wide = max(half, 0.5 * blur);
-    return g.field.y * share * (1.0 - smoothstep(wide - 0.5 * blur, wide + 0.5 * blur + 0.01, d));
+    return share * (1.0 - smoothstep(wide - 0.5 * blur, wide + 0.5 * blur + 0.01, d));
 }
 
 fn grass_color(p: vec2<f32>, blur: f32) -> vec3<f32> {

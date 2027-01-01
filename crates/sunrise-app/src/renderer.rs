@@ -46,8 +46,8 @@ pub struct View {
     /// from there to the middle of one side.
     pub tarp_centre: Vec3,
     pub tarp_half: Vec3,
-    /// Whether to draw the soccer field and what stands around it.
-    pub obstacles: bool,
+    /// Whether to draw the trees, the light poles and the power line.
+    pub scenery: [bool; 3],
 }
 
 impl View {
@@ -105,10 +105,11 @@ pub struct Renderer {
     /// What stands still, in world coordinates.
     field_vertices: wgpu::Buffer,
     field_indices: wgpu::Buffer,
-    field_index_count: u32,
+    /// Where the indices of each kind end, in the order of [`View::scenery`].
+    field_ends: [u32; 3],
     field_shadow_view: wgpu::TextureView,
-    /// Where the sun was when its shadows were drawn.
-    field_shadow_sun: Option<Vec3>,
+    /// What its shadows were drawn for: where the sun was, and what was there.
+    field_shadow_for: Option<(Vec3, [bool; 3])>,
     /// Which of the indices are film.
     film_indices: std::ops::Range<u32>,
     picture: Option<Picture>,
@@ -181,8 +182,7 @@ impl Renderer {
         queue: &wgpu::Queue,
         window_format: wgpu::TextureFormat,
     ) -> Self {
-        let field = scenery::build();
-        let field_index_count = field.indices.len() as u32;
+        let (field, field_ends) = scenery::build();
         let vertices = to_bytes(field.vertices.iter().map(|v| v.to_ne_bytes()));
         let indices = to_bytes(field.indices.iter().map(|v| v.to_ne_bytes()));
         let [field_vertices, field_indices] = [
@@ -481,9 +481,9 @@ impl Renderer {
             path_start: 0,
             field_vertices,
             field_indices,
-            field_index_count,
+            field_ends,
             field_shadow_view,
-            field_shadow_sun: None,
+            field_shadow_for: None,
             film_indices: 0..0,
             picture: None,
             globals,
@@ -616,8 +616,8 @@ impl Renderer {
         g.extend([tarp.x, tarp.y, half.x, half.y]);
         g.extend([
             o.z as f32,
-            f32::from(u8::from(view.obstacles)),
             2.0 * FIELD_SHADOW_HALF_M / SHADOW_SIZE as f32,
+            0.0,
             0.0,
         ]);
         assert_eq!(g.len(), GLOBAL_FLOATS);
@@ -648,8 +648,9 @@ impl Renderer {
             self.draw_shapes(&mut pass, 0..self.path_start);
         }
         // These never move, so once is enough.
-        if view.obstacles && self.field_shadow_sun != Some(view.towards_sun) {
-            self.field_shadow_sun = Some(view.towards_sun);
+        let shadow_for = Some((view.towards_sun, view.scenery));
+        if self.field_shadow_for != shadow_for {
+            self.field_shadow_for = shadow_for;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("field shadow"),
                 depth_stencil_attachment: depth(&self.field_shadow_view, wgpu::StoreOp::Store),
@@ -657,7 +658,7 @@ impl Renderer {
             });
             pass.set_pipeline(&self.field_shadow);
             pass.set_bind_group(0, &self.globals_group, &[]);
-            self.draw_field(&mut pass);
+            self.draw_field(&mut pass, view.scenery);
         }
         let picture = self.picture.as_ref().expect("made above");
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -681,10 +682,8 @@ impl Renderer {
         pass.set_pipeline(&self.solid);
         self.draw_shapes(&mut pass, 0..self.film_indices.start);
         self.draw_shapes(&mut pass, self.film_indices.end..self.index_count);
-        if view.obstacles {
-            pass.set_pipeline(&self.scenery);
-            self.draw_field(&mut pass);
-        }
+        pass.set_pipeline(&self.scenery);
+        self.draw_field(&mut pass, view.scenery);
         pass.set_pipeline(&self.blades);
         pass.draw(0..5, 0..BLADES);
         pass.set_pipeline(&self.ground);
@@ -695,10 +694,16 @@ impl Renderer {
         }
     }
 
-    fn draw_field(&self, pass: &mut wgpu::RenderPass<'_>) {
+    fn draw_field(&self, pass: &mut wgpu::RenderPass<'_>, shown: [bool; 3]) {
         pass.set_vertex_buffer(0, self.field_vertices.slice(..));
         pass.set_index_buffer(self.field_indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.field_index_count, 0, 0..1);
+        let mut start = 0;
+        for (end, shown) in self.field_ends.into_iter().zip(shown) {
+            if shown {
+                pass.draw_indexed(start..end, 0, 0..1);
+            }
+            start = end;
+        }
     }
 
     fn draw_shapes(&self, pass: &mut wgpu::RenderPass<'_>, indices: std::ops::Range<u32>) {

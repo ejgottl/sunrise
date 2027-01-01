@@ -310,7 +310,7 @@ impl Stage {
         let eye = if c.from_ground {
             // Where the camera was before the balloon left.
             let level = DVec3::new(c.yaw_rad.cos(), c.yaw_rad.sin(), 0.0);
-            level * c.distance_m + DVec3::Z * 1.6
+            self.world.site() + level * c.distance_m + DVec3::Z * 1.6
         } else {
             let e = origin + away * c.distance_m;
             DVec3::new(e.x, e.y, e.z.max(0.25))
@@ -334,7 +334,7 @@ impl Stage {
         let fan = self.world.mouth_place() + ahead * (0.5 + 0.7 * aside) - beside * (1.5 * aside);
         shapes.fan(fan, -ahead, self.fan_turned as f32);
         shapes.person(self.feet, self.facing, self.hands());
-        let sock = upwind * 3.2 + upwind.cross(DVec3::Z) * 3.0;
+        let sock = self.world.site() + upwind * 3.2 + upwind.cross(DVec3::Z) * 3.0;
         let time_s = self.world.readout().time_s;
         shapes.windsock(sock, controls, time_s);
         if let Some(path) = path {
@@ -355,6 +355,7 @@ impl Stage {
             } else {
                 DVec3::ZERO
             };
+        let p = self.world.params();
         View {
             eye: (eye - origin).as_vec3(),
             look_at: Vec3::ZERO,
@@ -367,7 +368,7 @@ impl Stage {
             film_passes: self.world.params().film_light_passed as f32,
             tarp_centre: (tarp_centre - origin).as_vec3(),
             tarp_half: tarp_half.as_vec3(),
-            obstacles: self.world.params().obstacles,
+            scenery: [p.trees, p.light_poles, p.power_line],
         }
     }
 }
