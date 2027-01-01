@@ -377,7 +377,14 @@ impl App {
                 ui.small("Drag to look around. Scroll or pinch to zoom.");
             });
         ui.add_space(8.0);
-        ui.weak(RichText::new(concat!("sunrise ", env!("CARGO_PKG_VERSION"))).small());
+        ui.horizontal(|ui| {
+            ui.weak(RichText::new(concat!("sunrise ", env!("CARGO_PKG_VERSION"))).small());
+            // The full address, so that it also works in the window and in a downloaded copy.
+            let about = RichText::new("About this simulator").small();
+            ui.hyperlink_to(about, env!("CARGO_PKG_HOMEPAGE"));
+            let github = RichText::new("GitHub").small();
+            ui.hyperlink_to(github, "https://github.com/ejgottl");
+        });
         ui.add_space(8.0);
     }
 
@@ -511,6 +518,10 @@ impl App {
     /// Title and explanation of what is happening now.
     fn story(&self, r: &Readout) -> (&'static str, String) {
         match r.phase {
+            Phase::Filling if self.stage.world.filled() => (
+                "1. Filling",
+                "There is enough air inside. Ray holds the open end up until that air is warm enough to carry the film. In weak sunlight, it may never be.".to_owned(),
+            ),
             Phase::Filling if !self.stage.world.fan_runs(&self.inputs.controls) => (
                 "1. Filling",
                 "Ray holds the open end into the wind. It blows hard enough to fill the balloon without a fan.".to_owned(),

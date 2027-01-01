@@ -6,9 +6,9 @@ use glam::{DVec3, Vec3};
 use sunrise_sim::envelope::{RINGS, SEGMENTS, point};
 use sunrise_sim::{Controls, FRAME_DT_S, Params, Phase, World, world::wind_at};
 
-/// Longest loop the person can let out. In the 360-degree launch video, it reaches from the hands to
-/// the hoop while the box already hangs in the air.
-const CORD_LOOP_M: f64 = 6.5;
+/// Longest loop the person can let out, compared with the distance from the hoop to the box. From the
+/// builder, and long enough for the box to hang in the air before they drop one end.
+const CORD_LOOP_PART: f64 = 1.2;
 /// Metres per second at which the person walks between jobs.
 const WALK_M_S: f64 = 1.3;
 /// And gets out of the balloon's way.
@@ -120,7 +120,11 @@ impl Stage {
         let knot = self.world.tether_points()[0];
         self.world.on_cord()
             || self.world.readout().phase == Phase::Released
-                && (knot - self.cord_hand()).length() < 2.0 * CORD_LOOP_M
+                && (knot - self.cord_hand()).length() < 2.0 * self.cord_loop_m()
+    }
+
+    fn cord_loop_m(&self) -> f64 {
+        CORD_LOOP_PART * self.world.params().tether_length_m
     }
 
     /// Whether the person is walking along under the rising balloon, cord in hand.
@@ -203,7 +207,13 @@ impl Stage {
         let payload = self.world.box_centre();
         let on_ground = balloon.lerp(payload, 0.25);
         // Low enough to keep the person in view while they walk along.
-        let highest = if self.escorting() { 7.5 } else { f64::INFINITY };
+        let knot = self.world.tether_points()[0];
+        let loop_held = (knot - self.cord_hand()).length() < self.cord_loop_m();
+        let highest = if self.escorting() && loop_held {
+            7.5
+        } else {
+            f64::INFINITY
+        };
         DVec3::new(on_ground.x, on_ground.y, on_ground.z.clamp(0.9, highest))
     }
 
@@ -272,7 +282,7 @@ impl Stage {
         shapes.balloon(&self.world);
         shapes.hoop(&self.world);
         shapes.tether(&self.world);
-        let held = self.holds_cord().then_some(CORD_LOOP_M);
+        let held = self.holds_cord().then_some(self.cord_loop_m());
         shapes.launch_cord(&self.world, self.feet, self.cord_hand(), held);
         shapes.payload(&self.world);
         let upwind = self.world.upwind_at_start();
@@ -321,7 +331,7 @@ mod tests {
     use super::*;
 
     /// Part of the time that film is where the person is, and how far film on the ground reaches
-    /// over the edge of the tarp. The wind turns round after 150 s, and the second part stops there.
+    /// over the edge of the tarp. The wind turns round after 220 s, and the second part stops there.
     fn touched(wind_speed_m_s: f64) -> (f64, f64) {
         let mut controls = Controls {
             wind_speed_m_s,
@@ -329,15 +339,20 @@ mod tests {
             sunlight_w_m2: 1000.0,
             auto_release: true,
         };
-        let mut stage = Stage::new(Params::assumed_launch(), &controls, Camera::default());
-        let (mut touching, steps) = (0, 220 * 60);
+        // Fills fast, to get past it sooner.
+        let params = Params {
+            filling_opening: 1.0,
+            ..Params::assumed_launch()
+        };
+        let mut stage = Stage::new(params, &controls, Camera::default());
+        let (mut touching, steps) = (0, 290 * 60);
         let mut over_edge_m = f64::NEG_INFINITY;
         for step in 0..steps {
-            if step == 150 * 60 {
+            if step == 220 * 60 {
                 controls.wind_heading_rad = std::f64::consts::PI;
             }
             stage.step(&controls);
-            if step < 150 * 60 {
+            if step < 220 * 60 {
                 let middle = stage.world.tarp_middle();
                 let low = stage.world.film_points().iter().filter(|p| p.z < 0.15);
                 over_edge_m = low

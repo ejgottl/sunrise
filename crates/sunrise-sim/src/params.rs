@@ -38,6 +38,9 @@ pub struct Params {
     pub cold_fill_fraction: f64,
     /// Pressure of the fan's stream, spread over the whole hoop.
     pub fan_pressure_pa: f64,
+    /// Part of the hoop that air gets in through while filling. The rest is blocked by slack film,
+    /// and a fan is smaller than the hoop.
+    pub filling_opening: f64,
     /// Time to set the hoop down on the grass once the balloon is full.
     pub standing_time_s: f64,
     pub air_temperature_k: f64,
@@ -110,15 +113,16 @@ impl Params {
             launch_cord_m: 3.0, // guess, short enough that the box stays on the ground
             // Guess. The builder: "It flies without being completely spherically inflated."
             cold_fill_fraction: 0.6,
-            fan_pressure_pa: 1.0, // guess: a box fan moving about 0.5 m3/s at 2 m/s
+            fan_pressure_pa: 1.0, // guess: a box fan's 2 m/s, slowed by the slack film
+            // Chosen so that filling takes the builder's 5 minutes with a fan and no wind.
+            filling_opening: 0.22,
             standing_time_s: 6.0,
             air_temperature_k: 288.15,
             air_pressure_pa: 101_325.0,
             sun_elevation_rad: 45f64.to_radians(),
             sun_azimuth_rad: (-60f64).to_radians(), // south-southeast, a mid-morning launch
-            // The builder: at least "a couple hundred grams more" than the payload, and then a climb of
-            // "roughly 1 m/s". 0.2 kg gives only half that speed.
-            release_spare_kg: 0.4,
+            // The builder: lets go when it "pulls the payload +300g".
+            release_spare_kg: 0.3,
             grass_reflectivity: 0.2, // EarthSHAB
             grass_friction: 0.6,
             substeps: 20, // with 10, film stretches by 19 % in a 4 m/s wind
@@ -157,6 +161,7 @@ impl Params {
         check("launch_cord_m", self.launch_cord_m, 0.2, 10.0);
         check("cold_fill_fraction", self.cold_fill_fraction, 0.1, 1.0);
         check("fan_pressure_pa", self.fan_pressure_pa, 0.0, 20.0);
+        check("filling_opening", self.filling_opening, 0.05, 1.0);
         check("standing_time_s", self.standing_time_s, 0.5, 60.0);
         check("air_temperature_k", self.air_temperature_k, 230.0, 325.0);
         check("air_pressure_pa", self.air_pressure_pa, 5e4, 1.1e5);
