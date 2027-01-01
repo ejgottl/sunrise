@@ -7,7 +7,7 @@
 use crate::field::{Kind, Rod, TOWER_HEIGHT_M};
 use crate::params::{Controls, Params};
 use crate::thermal::{GRAVITY_M_S2, air_density};
-use crate::world::{Hit, JOG_OFF_M_S2, LaunchWalk, heads_for, wind_at};
+use crate::world::{Held, Hit, LaunchWalk, heads_for, wind_at};
 use glam::DVec3;
 use std::f64::consts::PI;
 
@@ -180,8 +180,15 @@ pub(crate) fn forecast(s: &Start) -> Forecast {
 
         if let Some(w) = &mut walk {
             let hand = w.spot + DVec3::Z * s.hand_height_m;
-            let walking = (w.spot, w.velocity, JOG_OFF_M_S2);
-            if let Some(kind) = heads_for(p, s.obstacles, walking, wind, cord_m) {
+            let held = Held {
+                spot: w.spot,
+                velocity: w.velocity,
+                next: w.next_way(wind),
+                balloon,
+                wind,
+                cord_m,
+            };
+            if let Some(kind) = heads_for(p, s.obstacles, &held) {
                 out.path.push(box_at);
                 out.stops = Some(kind);
                 return out;

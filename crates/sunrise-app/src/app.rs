@@ -40,6 +40,22 @@ pub mod limits {
     pub const LIGHT_PASSED_PERCENT: RangeInclusive<f64> = 5.0..=80.0;
     pub const AIR_C: RangeInclusive<f64> = -10.0..=35.0;
     pub const SPEEDS: [f64; 4] = [1.0, 2.0, 4.0, 8.0];
+
+    /// Reads a number within limits from the command line.
+    pub fn within(range: RangeInclusive<f64>) -> impl Fn(&str) -> Result<f64, String> + Clone {
+        move |text| {
+            let number: f64 = text.parse().map_err(|_| "not a number".to_owned())?;
+            if range.contains(&number) {
+                Ok(number)
+            } else {
+                Err(format!(
+                    "has to be from {} to {}",
+                    range.start(),
+                    range.end()
+                ))
+            }
+        }
+    }
 }
 
 /// How everything is set when the program starts.
@@ -488,7 +504,7 @@ impl App {
         );
         let r = self.stage.world.readout();
         let holding = matches!(r.phase, Phase::Heating | Phase::Launching);
-        let text = if self.stage.world.can_launch() {
+        let text = if self.stage.world.can_launch(&self.inputs.controls) {
             "Launch now"
         } else {
             "Let go now"
@@ -635,38 +651,46 @@ impl App {
         );
         ui.label("Box with instruments");
         let mut grams = self.next.payload_mass_kg * 1e3;
-        ui.add(
+        let moved = ui.add(
             egui::Slider::new(&mut grams, limits::PAYLOAD_G)
                 .logarithmic(true)
                 .step_by(10.0)
                 .suffix(" g"),
         );
-        self.next.payload_mass_kg = grams / 1e3;
+        if moved.changed() {
+            self.next.payload_mass_kg = grams / 1e3;
+        }
         ui.label("Balloon film with its charcoal");
         let mut film = self.next.film_mass_kg_m2 * 1e3;
-        ui.add(
+        let moved = ui.add(
             egui::Slider::new(&mut film, limits::FILM_G_M2)
                 .step_by(0.1)
                 .fixed_decimals(1)
                 .suffix(" g/m²"),
         );
-        self.next.film_mass_kg_m2 = film / 1e3;
+        if moved.changed() {
+            self.next.film_mass_kg_m2 = film / 1e3;
+        }
         ui.label("Light that passes through each layer of film");
         let mut passed = self.next.film_light_passed * 100.0;
-        ui.add(
+        let moved = ui.add(
             egui::Slider::new(&mut passed, limits::LIGHT_PASSED_PERCENT)
                 .step_by(1.0)
                 .suffix(" %"),
         );
-        self.next.film_light_passed = passed / 100.0;
+        if moved.changed() {
+            self.next.film_light_passed = passed / 100.0;
+        }
         ui.label("Air temperature outside");
         let mut celsius = self.next.air_temperature_k - 273.15;
-        ui.add(
+        let moved = ui.add(
             egui::Slider::new(&mut celsius, limits::AIR_C)
                 .step_by(1.0)
                 .suffix(" °C"),
         );
-        self.next.air_temperature_k = celsius + 273.15;
+        if moved.changed() {
+            self.next.air_temperature_k = celsius + 273.15;
+        }
         if self.next != before {
             self.needed_next_k = World::warmth_needed(&self.next);
         }
@@ -709,8 +733,8 @@ impl App {
                 let too_low = self.stage.world.too_low_to_walk();
                 let windy = self.inputs.controls.wind_speed_m_s > 2.2; // measured, in full sun
                 let text = match needed {
-                    _ if let Some(kind) = self.stage.world.stopped_for() => format!(
-                        "Ray stopped, because the balloon was heading for {}. Click the grass further upwind to walk it back there, or try again with less wind.",
+                    _ if let Some(kind) = self.stage.world.stopped_for(&self.inputs.controls) => format!(
+                        "Ray stopped, because the balloon was heading for {}. Click open grass away from it to walk the balloon back there, or try again with less wind.",
                         name(kind)
                     ),
                     Some(needed) if too_low && coming >= needed && windy => {

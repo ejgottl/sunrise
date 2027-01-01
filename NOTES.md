@@ -1,7 +1,7 @@
 # sunrise
 
-A real-time simulator of a solar balloon launch, for a friend of Eric's who
-builds solar balloons with schools.
+A real-time simulator of a solar balloon launch, made with someone who
+builds solar balloons with schools, called "the builder" below.
 
 Started 2026-12-31. These notes come from a voice conversation, so correct
 anything that was misheard.
@@ -46,7 +46,7 @@ Added by the builder later the same day, after seeing the simulator:
 - The balloon is not held down. It lifts and pulls on a paracord launch line, and is let go
   when it pulls with the weight of the payload plus "a couple hundred grams more".
 - Gusts can blow it back down meanwhile, so the person often has to run along with it.
-  The simulator has no gusts, and Eric does not want them yet.
+  The simulator has no gusts, and they are not wanted yet.
 
 Added after seeing version 0.1.0 and sending a phone video of a launch:
 
@@ -105,8 +105,7 @@ Answers after version 0.8.0:
 - That weight was measured on a scale. It varies a bit, but stays in that range for the 5.8 m balloon.
 - The balloon is about 75 % full when the fan is switched off.
 
-Seen in the builder's launch photos and in a
-[360° video of a launch](https://www.youtube.com/watch?v=yMwqHu4X98M):
+Seen in the builder's launch photos and in a 360° video of a launch:
 
 - The film is clear, dusted with charcoal on a white tarp. It ends up grey and
   slightly see-through, with dark tape on the seams.
@@ -151,7 +150,7 @@ lets go at 300 g, and so does this. It gains a little more as it warms further.
 
 ## Tools
 
-Accepted by Eric on 2026-12-31:
+Accepted on 2026-12-31:
 
 - `eframe` 0.38 (window, controls, web build), drawing with its `wgpu` renderer.
 - `glam` 0.34 for vector maths.
@@ -168,6 +167,16 @@ window program and in the tools in `examples`. It is not in the web page.
 
 Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
 
+## Known issues
+
+Both are small, and were left as they are in 0.10.0.
+
+- With a very light box, about 200 g, Ray can launch straight from the tarp, while the predicted path starts
+  after the usual walk upwind. Such a balloon has enough lift for the launch about as soon as it can be
+  walked. In `world.rs`, `tend` decides about the walk and `advance_phase` about the launch.
+- `launch_log`, one of the two developer tools, doesn't check its options against the limits the window has,
+  as `sunrise` and `snapshot` do.
+
 ## Ideas for later
 
 - Ready-made launches for teachers. Each sets everything, asks the class for a guess, plays out, and then
@@ -177,6 +186,10 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
   own, such as `/app/#too-windy`. A test should check that each launch still ends as its text says, in a
   job of its own, because the main check already takes long. Still to ask the builder: how old the
   students are, how long a lesson is, and which mistakes beginners really make.
+- Ask the builder how much of the envelope's weight is charcoal. It hardly matters: the total is measured, and
+  the split only changes how much heat the film holds, which is a few percent of what the air inside holds.
+- Install scripts for other systems, next to `scripts/install_linux.sh`, such as macOS or Windows. The license
+  notices of the packages in the desktop app have to go with it before it is offered as a download.
 - `wasm-opt`, if the 4.2 MB web page is too big.
 - `wasm-bindgen-futures`, to replace about 30 lines in
   `crates/sunrise-app/src/web.rs`. Already in the build through `eframe`.
@@ -247,7 +260,7 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
   takes the nearest copy, and the same steps then give the same launch. Changing something after
   going back forgets what came later.
 - The hoop is a rigid ring with its own weight. Three cords join it to the line.
-- Heat formulas come from EarthSHAB, the solar balloon model Eric's friend uses
+- Heat formulas come from EarthSHAB, the solar balloon model the builder uses
   (<https://github.com/tkschuler/EarthSHAB>). One difference: cooling by wind
   uses Whitaker's sphere formula, well past the wind speeds it was published for.
 - The sunlight control sets the direct sun. Light scattered by a clear sky and reflected
@@ -275,7 +288,9 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
 - Ray stops when the balloon, still held, would otherwise come within a metre of something. It is taken
   to hang downwind of where Ray would come to a stop, level with the hand in 2 m/s or more, and to swing on
   from there: 4 m after a walk at 0.6 m/s without wind. Ray then holds on, and launches again only after being
-  sent somewhere else, or once the wind is changed. "Let go now" always works.
+  sent somewhere else, or once the wind is changed. From the edge of the field Ray doesn't let the cord out
+  towards something either. "Let go now" always works.
+- When the wind turns, Ray goes round the tarp with it, and comes closer to the tarp where the field ends.
 - Ray stays on the field, and lets the cord out on reaching its edge.
 - The predicted path comes from a much simpler model in `forecast.rs`: one heavy lump of air with the
   drag of a sphere, and a box on a line below it. Ray walks by the same rules in both. It takes about
@@ -428,7 +443,3 @@ The field is in `crates/sunrise-sim/src/field.rs`:
 
 With these, 1000 W/m² of sun and a 1 m/s wind, it lifts off after 9:25,
 with the air inside 17 °C warmer than outside.
-
-## Open questions
-
-- How much of the envelope's weight is charcoal, or is there something else?

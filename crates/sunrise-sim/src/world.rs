@@ -302,13 +302,15 @@ pub struct World {
     obstacles: Arc<[Rod]>,
     hit: Option<Hit>,
     stopped: Option<Stopped>,
+    /// What they had been asked when they called off a launch. It no longer counts after that.
+    spent: Option<Steer>,
 }
 
 /// The person stopped, because the balloon they hold was heading for something.
 #[derive(Clone, Copy)]
 struct Stopped {
     before: Kind,
-    /// What they had been asked to do, and the wind. They go on once either is changed.
+    /// What they had been asked to do, and the wind.
     steer: Steer,
     wind: DVec3,
 }
@@ -359,6 +361,14 @@ impl LaunchWalk {
         self.lets_out &= goes;
         self.let_out_s = count(self.let_out_s, self.lets_out);
         self.carries_box_s = count(self.carries_box_s, self.lets_out && carries_box);
+    }
+
+    /// Which way the person will go, or let the balloon go.
+    pub fn next_way(&self, wind: DVec3) -> DVec3 {
+        way(self.steer, self.spot)
+            .map(|w| w.0)
+            .filter(|w| *w != DVec3::ZERO)
+            .unwrap_or(wind)
     }
 
     /// Whether it is time to let go of the box.
@@ -415,24 +425,35 @@ pub fn wind_at(c: &Controls, height_m: f64) -> DVec3 {
     c.wind_speed_m_s * factor * DVec3::new(c.wind_heading_rad.cos(), c.wind_heading_rad.sin(), 0.0)
 }
 
-/// What a held balloon would run into if the person, who goes this fast, slowed down by `slows_m_s2`
-/// from here on. The wind holds it downwind of them, and it swings on the way they went.
-pub(crate) fn heads_for(
-    p: &Params,
-    obstacles: &[Rod],
-    (spot, velocity, slows_m_s2): (DVec3, DVec3, f64),
-    wind: DVec3,
-    cord_m: f64,
-) -> Option<Kind> {
-    if velocity == DVec3::ZERO {
+/// A balloon on the launch cord, and the person who holds it.
+pub(crate) struct Held {
+    pub spot: DVec3,
+    pub velocity: DVec3,
+    /// Which way they will go, or let the balloon go, if they stand now.
+    pub next: DVec3,
+    pub balloon: DVec3,
+    pub wind: DVec3,
+    pub cord_m: f64,
+}
+
+/// What the held balloon would run into if the person stopped as soon as they can. Then the wind holds it
+/// downwind of them, and it swings on the way they went.
+pub(crate) fn heads_for(p: &Params, obstacles: &[Rod], h: &Held) -> Option<Kind> {
+    let way = if h.velocity == DVec3::ZERO {
+        h.next
+    } else {
+        h.velocity
+    };
+    if way == DVec3::ZERO {
         return None;
     }
-    let stop = field::walkable(spot + velocity * (velocity.length() / (2.0 * slows_m_s2)));
-    let long_m = cord_m + World::cords_drop_m(p) + forecast::HOOP_BELOW * p.diameter_m;
-    let leans = wind.normalize_or_zero() * (wind.length() / BLOWN_OVER_BY_M_S).min(1.0);
-    let aside = (leans * long_m + velocity * SWINGS_ON_S).clamp_length_max(long_m);
+    let stop_m = h.velocity.length_squared() / (2.0 * JOG_OFF_M_S2);
+    let stop = field::walkable(h.spot + h.velocity.normalize_or_zero() * stop_m);
+    let long_m = h.cord_m + World::cords_drop_m(p) + forecast::HOOP_BELOW * p.diameter_m;
+    let leans = h.wind.normalize_or_zero() * (h.wind.length() / BLOWN_OVER_BY_M_S).min(1.0);
+    let aside = (leans * long_m + h.velocity * SWINGS_ON_S).clamp_length_max(long_m);
     let wide_m = 0.5 * p.diameter_m + STAYS_CLEAR_M;
-    field::in_the_way(obstacles, spot, stop + aside, velocity, wide_m)
+    field::in_the_way(obstacles, h.balloon, stop + aside, way, wide_m)
 }
 
 impl World {
@@ -594,6 +615,7 @@ impl World {
             obstacles: field::obstacles(&params).into(),
             hit: None,
             stopped: None,
+            spent: None,
             envelope: Arc::new(envelope),
             params,
         };
@@ -651,18 +673,30 @@ impl World {
     }
 
     /// Whether there is enough lift, and nothing in the way, to start the launch walk.
-    pub fn can_launch(&self) -> bool {
-        self.phase == Phase::Heating && self.lift_kg() > self.weight_kg() && self.stopped.is_none()
+    pub fn can_launch(&self, controls: &Controls) -> bool {
+        self.phase == Phase::Heating
+            && self.lift_kg() > self.weight_kg()
+            && self.still_stopped(controls).is_none()
     }
 
     /// What the person stopped for, if the balloon was heading for something while they held it.
-    pub fn stopped_for(&self) -> Option<Kind> {
-        self.stopped.filter(|_| self.on_cord()).map(|s| s.before)
+    pub fn stopped_for(&self, controls: &Controls) -> Option<Kind> {
+        let stopped = self.still_stopped(controls).filter(|_| self.on_cord());
+        stopped.map(|s| s.before)
+    }
+
+    /// They go on once they are asked something else, or the wind changes.
+    fn still_stopped(&self, controls: &Controls) -> Option<Stopped> {
+        let asks = !matches!(controls.steer, Steer::Unasked | Steer::Way(DVec2::ZERO));
+        let wind = wind_at(controls, WIND_REFERENCE_HEIGHT_M);
+        self.stopped
+            .filter(|s| s.wind == wind && !(asks && s.steer != controls.steer))
     }
 
     /// Starts the launch walk. If that is not possible, or if it has begun, lets go at once.
-    pub fn launch(&mut self) {
-        if self.can_launch() {
+    pub fn launch(&mut self, controls: &Controls) {
+        if self.can_launch(controls) {
+            self.stopped = None;
             self.asked_before = None; // a place asked for just now was for before the launch
             self.enter(Phase::Launching);
         } else {
@@ -804,17 +838,22 @@ impl World {
     }
 
     /// How far the balloon is walked upwind before the launch.
-    fn room_for_launch_m(&self, c: &Controls) -> f64 {
+    fn room_for_launch_m(&self, c: &Controls, upwind: DVec3) -> f64 {
         if c.wind_speed_m_s > WALK_UP_TO_WIND_M_S {
             return 0.0;
         }
-        let from = self.mouth_place() + self.upwind * CORD_HAND_UPWIND_M;
-        (ROOM_FOR_LAUNCH_S * c.wind_speed_m_s).min(field::room_m(from, self.upwind))
+        (ROOM_FOR_LAUNCH_S * c.wind_speed_m_s).min(self.room_m(upwind))
+    }
+
+    /// How far it is from the tarp, this way, to where the balloon can still be walked.
+    fn room_m(&self, upwind: DVec3) -> f64 {
+        let from = self.tarp_middle() + upwind * (MOUTH_FROM_MIDDLE_M + CORD_HAND_UPWIND_M);
+        field::room_m(from, upwind)
     }
 
     /// What the person goes by: after stopping for something, only what they are asked after that.
     fn steer(&self, controls: &Controls) -> Steer {
-        if self.stopped.is_some() {
+        if self.still_stopped(controls).is_some() || self.spent == Some(controls.steer) {
             Steer::Way(DVec2::ZERO)
         } else {
             controls.steer
@@ -829,6 +868,7 @@ impl World {
             wind: wind_at(controls, WIND_REFERENCE_HEIGHT_M),
         });
         if self.phase == Phase::Launching {
+            self.spent = Some(controls.steer);
             self.place = Some(self.launch.spot);
             self.velocity = self.launch.velocity;
             self.enter(Phase::Heating);
@@ -838,14 +878,8 @@ impl World {
     /// Walks round the tarp as the wind turns, taking the box along. Once the balloon carries
     /// itself, lets the cord out and walks it upwind.
     fn tend(&mut self, controls: &Controls, dt: f64) {
-        let asks = !matches!(controls.steer, Steer::Unasked | Steer::Way(DVec2::ZERO));
-        let wind = wind_at(controls, WIND_REFERENCE_HEIGHT_M);
-        if self
-            .stopped
-            .is_some_and(|s| asks && s.steer != controls.steer || s.wind != wind)
-        {
-            self.stopped = None;
-        }
+        self.stopped = self.still_stopped(controls);
+        self.spent = self.spent.filter(|s| *s == controls.steer);
         match self.phase {
             Phase::Launching => return self.walk_along(controls, dt),
             Phase::Released | Phase::Finished => return,
@@ -867,9 +901,13 @@ impl World {
         self.turn_m_s += (wanted.copysign(round_m) - self.turn_m_s).clamp(-most, most);
         let turn = DQuat::from_rotation_z(self.turn_m_s * dt / radius_m);
         self.upwind = turn * self.upwind;
+        // Stays on the field while going round.
+        self.walked_m = self.walked_m.min(self.room_m(self.upwind));
         if self.phase == Phase::Heating {
-            let carries_itself =
-                self.lift_kg() > 1.4 * (self.envelope.film_kg + self.params.hoop_mass_kg());
+            // Well before the launch, also with a light box.
+            let carries_itself = self.lift_kg()
+                > (1.4 * (self.envelope.film_kg + self.params.hoop_mass_kg()))
+                    .min(self.weight_kg());
             let wanted = if carries_itself {
                 self.params.launch_cord_m
             } else {
@@ -884,7 +922,7 @@ impl World {
                 self.walk_as_asked(controls, ready, dt);
                 return self.place_box(turn);
             }
-            let left_m = self.room_for_launch_m(controls) - self.walked_m;
+            let left_m = self.room_for_launch_m(controls, self.upwind) - self.walked_m;
             let to_go = left_m > 0.01;
             let clear_m = self.lowest_film_m();
             let clear = clear_m > self.clear_to_go_m(false);
@@ -920,13 +958,29 @@ impl World {
         }
         self.place = Some(here);
         let wind = wind_at(controls, self.balloon_centre().z);
-        let walk = (here, self.velocity, SLOW_DOWN_M_S2);
-        if self.stopped.is_none()
-            && let Some(kind) = heads_for(&self.params, &self.obstacles, walk, wind, self.cord_m)
+        let (mut way, far_m) = way(self.steer(controls), here).unwrap_or_default();
+        let mut brakes = self.stopped.is_some();
+        if !brakes
+            && let Some(kind) = heads_for(
+                &self.params,
+                &self.obstacles,
+                &Held {
+                    spot: here,
+                    velocity: self.velocity,
+                    next: DVec3::ZERO,
+                    balloon: self.balloon_centre(),
+                    wind,
+                    cord_m: self.cord_m,
+                },
+            )
         {
-            self.stop_for(kind, controls);
+            brakes = true;
+            // Already asked to turn back or to stand, they only have to slow down first.
+            if way.dot(self.velocity) > 0.0 {
+                self.stop_for(kind, controls);
+                way = DVec3::ZERO;
+            }
         }
-        let (way, far_m) = way(self.steer(controls), here).unwrap_or_default();
         let to_go = way != DVec3::ZERO && far_m > THERE_M;
         let clear_m = self.lowest_film_m();
         let with_wind = with_wind(wind, way);
@@ -949,12 +1003,14 @@ impl World {
         };
         let change = wanted - self.velocity;
         let speeds_up = wanted.length() > self.velocity.length();
-        let most = if speeds_up && !with_wind {
+        let most = if brakes {
+            JOG_OFF_M_S2 // as `heads_for` expects
+        } else if speeds_up && !with_wind {
             SET_OFF_M_S2
         } else if goes {
             GENTLY_M_S2
-        } else if self.stopped.is_some() || self.velocity.length() > WALK_M_S {
-            JOG_OFF_M_S2 // as `heads_for` expects after a launch that was called off
+        } else if self.velocity.length() > WALK_M_S {
+            JOG_OFF_M_S2 // after a launch that was called off
         } else {
             SLOW_DOWN_M_S2
         };
@@ -1025,8 +1081,19 @@ impl World {
         let carries_box = self.box_pull_n > self.params.payload_mass_kg * GRAVITY_M_S2;
         let wind = wind_at(controls, self.balloon_centre().z);
         self.launch.steer = self.asked_at_launch(controls);
-        let walk = (self.launch.spot, self.launch.velocity, JOG_OFF_M_S2);
-        if let Some(kind) = heads_for(&self.params, &self.obstacles, walk, wind, self.cord_m) {
+        let held = Held {
+            spot: self.launch.spot,
+            velocity: self.launch.velocity,
+            next: if goes {
+                self.launch.next_way(wind)
+            } else {
+                DVec3::ZERO
+            },
+            balloon: self.balloon_centre(),
+            wind,
+            cord_m: self.cord_m,
+        };
+        if let Some(kind) = heads_for(&self.params, &self.obstacles, &held) {
             self.stop_for(kind, controls);
             return self.place_box(DQuat::IDENTITY);
         }
@@ -1137,7 +1204,7 @@ impl World {
     pub fn forecast(&self, controls: &Controls) -> Option<Forecast> {
         let p = &self.params;
         let held = self.on_cord();
-        if let Some(kind) = self.stopped_for() {
+        if let Some(kind) = self.stopped_for(controls) {
             return Some(Forecast::stopped(self.box_centre(), kind));
         }
         // Once the person is on the way, there is no more waiting for spare lift.
@@ -1221,8 +1288,9 @@ impl World {
             start.cord_m = p.launch_cord_m;
             let here = self.place.unwrap_or(from_tarp(self.walked_m));
             stand(&mut start, here);
-            let room_m = self.room_for_launch_m(controls);
-            let goal = match controls.steer {
+            let room_m = self.room_for_launch_m(controls, upwind);
+            let steer = self.steer(controls);
+            let goal = match steer {
                 Steer::To(place) => Some(field::launch_place(place)),
                 Steer::Unasked if self.place.is_none() && room_m > self.walked_m => {
                     Some(from_tarp(room_m))
@@ -1234,7 +1302,7 @@ impl World {
                 let wind = wind_at(controls, start.balloon.z);
                 start.too_low_to_walk(with_wind(wind, way))
             };
-            if matches!(controls.steer, Steer::To(_)) {
+            if matches!(steer, Steer::To(_)) {
                 // They wait with that until the balloon has enough lift to rise off the grass.
                 while too_low(&start) && start.lift_kg < 0.97 * coming_kg {
                     start.lift_kg += 0.1;
@@ -2308,9 +2376,9 @@ mod tests {
         move_to(&mut world, DVec2::new(-42.0, 0.0));
         controls.auto_release = false;
         controls.steer = Steer::Way(-DVec2::X);
-        while world.stopped_for().is_none() {
+        while world.stopped_for(&controls).is_none() {
             world.step(&controls);
-            assert!(world.time_s < 500.0, "never stopped");
+            assert!(world.on_cord() && world.time_s < 500.0, "never stopped");
         }
         run(&mut world, &controls, 30.0);
         assert!(world.hit().is_none(), "{:?}", world.hit());
@@ -2325,15 +2393,15 @@ mod tests {
         move_to(&mut world, near);
         let expected = world.forecast(&controls).expect("warm enough");
         assert_eq!(expected.stops, Some(Kind::Tree));
-        while world.stopped_for().is_none() {
+        while world.stopped_for(&controls).is_none() {
             world.step(&controls);
-            assert!(world.time_s < 500.0, "never stopped, {:?}", world.phase);
+            assert!(world.on_cord() && world.time_s < 500.0, "never stopped");
         }
         run(&mut world, &controls, 20.0);
         // They hold on to it, and wait for what to do.
         assert!(world.phase == Phase::Heating && world.hit().is_none());
-        assert_eq!(world.stopped_for(), Some(Kind::Tree));
-        assert!(!world.can_launch());
+        assert_eq!(world.stopped_for(&controls), Some(Kind::Tree));
+        assert!(!world.can_launch(&controls));
         let hand = world.cord_hand();
         run(&mut world, &controls, 3.0);
         assert_eq!(hand, world.cord_hand());
@@ -2341,17 +2409,17 @@ mod tests {
         let mut calmer = world.clone();
         controls.wind_speed_m_s = 1.0;
         calmer.step(&controls);
-        assert!(calmer.stopped_for().is_none());
+        assert!(calmer.stopped_for(&controls).is_none());
         controls.wind_speed_m_s = 2.0;
         controls.steer = Steer::To(DVec2::new(5.0, -10.0));
         world.step(&controls);
-        assert!(world.stopped_for().is_none());
+        assert!(world.stopped_for(&controls).is_none());
     }
 
     #[test]
     fn after_calling_off_a_run_the_person_stops_in_time() {
         let (mut world, mut controls) = about_to_launch(3.0, 0.5 * std::f64::consts::PI, true);
-        world.launch();
+        world.launch(&controls);
         assert!(world.phase == Phase::Launching);
         while world.launch.velocity.length() < 2.0 {
             world.step(&controls);
@@ -2359,16 +2427,125 @@ mod tests {
         }
         // Towards the trees in the north, as fast as they can.
         controls.steer = Steer::Way(DVec2::Y);
-        while world.stopped_for().is_none() {
+        while world.stopped_for(&controls).is_none() {
             world.step(&controls);
             assert!(world.on_cord() && world.time_s < 500.0, "never stopped");
         }
+        // Asked to turn back while still slowing down, by a click or with the other arrow key.
+        for back in [Steer::To(DVec2::new(0.0, -20.0)), Steer::Way(DVec2::NEG_Y)] {
+            let (mut world, mut controls) = (world.clone(), controls);
+            run(&mut world, &controls, 1.0);
+            controls.steer = back;
+            run(&mut world, &controls, 4.0);
+            assert!(world.stopped_for(&controls).is_none(), "ignores {back:?}");
+        }
+        // With less wind they try again from there, not from the place before.
+        let mut calmer = controls;
+        calmer.wind_speed_m_s = 1.0;
+        assert!(world.stopped_for(&calmer).is_none() && world.can_launch(&calmer));
+        assert!(world.steer(&calmer) == Steer::Way(DVec2::ZERO));
         let (from, speed) = (world.cord_hand(), world.velocity.length());
         run(&mut world, &controls, 15.0);
         let went_m = from.distance(world.cord_hand());
         let expected_m = speed * speed / (2.0 * JOG_OFF_M_S2);
         assert!(went_m < expected_m + 0.1, "{went_m} m, not {expected_m} m");
         assert!(world.hit().is_none(), "{:?}", world.hit());
+    }
+
+    #[test]
+    fn from_the_edge_the_balloon_is_not_let_out_into_the_trees() {
+        let (mut world, mut controls) = about_to_launch(1.0, -0.5 * std::f64::consts::PI, true);
+        controls.auto_release = false;
+        move_to(&mut world, DVec2::new(0.0, 34.5));
+        controls.steer = Steer::Way(DVec2::ZERO);
+        controls.wind_heading_rad = 0.5 * std::f64::consts::PI;
+        world.launch(&controls);
+        assert!(world.phase == Phase::Launching);
+        let expected = world.forecast(&controls).unwrap();
+        assert_eq!((expected.stops, expected.hit), (Some(Kind::Tree), None));
+        run(&mut world, &controls, 3.0);
+        assert_eq!(world.stopped_for(&controls), Some(Kind::Tree));
+    }
+
+    #[test]
+    fn a_balloon_held_downwind_is_not_dragged_into_a_light_pole() {
+        let east = |wind_heading_rad| Controls {
+            wind_heading_rad,
+            auto_release: false,
+            ..asked(2.0, Steer::To(DVec2::new(45.0, 34.0)))
+        };
+        // From the east, so that the pole is between the two, but behind the person.
+        let controls = east(std::f64::consts::PI);
+        let mut world = ready(Params::assumed_launch(), &controls, 20.0);
+        move_to(&mut world, DVec2::new(30.0, 34.0));
+        let pole = world.balloon_centre().with_y(36.5).with_x(28.0);
+        let held = |world: &World, controls: &Controls| Held {
+            spot: world.place.unwrap(),
+            velocity: DVec3::X * 0.5,
+            next: DVec3::ZERO,
+            balloon: world.balloon_centre(),
+            wind: wind_at(controls, 5.0),
+            cord_m: world.cord_m,
+        };
+        assert!(world.balloon_centre().x < pole.x);
+        let found = heads_for(&world.params, &world.obstacles, &held(&world, &controls));
+        assert_eq!(found, Some(Kind::LightPole));
+        // From the north, the balloon is nowhere near it.
+        let controls = east(-0.5 * std::f64::consts::PI);
+        let mut world = ready(Params::assumed_launch(), &controls, 20.0);
+        move_to(&mut world, DVec2::new(26.0, 33.5));
+        let found = heads_for(&world.params, &world.obstacles, &held(&world, &controls));
+        assert_eq!(found, None);
+    }
+
+    #[test]
+    fn going_round_the_tarp_keeps_to_the_field() {
+        let mut controls = Controls {
+            auto_release: false,
+            wind_heading_rad: -0.25 * std::f64::consts::PI,
+            ..asked(1.6, Steer::Unasked)
+        };
+        let open = Params {
+            trees: false,
+            light_poles: false,
+            ..Params::assumed_launch()
+        };
+        let mut world = ready(open, &controls, 15.5);
+        // As if already walked as far as there is room.
+        world.cord_m = world.params.launch_cord_m;
+        world.walked_m = world.room_for_launch_m(&controls, world.upwind);
+        assert!(world.walked_m > 14.0);
+        controls.wind_heading_rad = -0.5 * std::f64::consts::PI;
+        let most = DVec2::new(50.0, 34.0) + 0.01;
+        for _ in 0..1500 {
+            let before = world.cord_hand();
+            world.step(&controls);
+            let hand = world.cord_hand();
+            assert!(hand.distance(before) < 2.5 * FRAME_DT_S, "jumps");
+            assert!(hand.truncate().abs().cmple(most).all(), "{hand}");
+        }
+        assert!(world.upwind.y > 0.99, "{}", world.upwind);
+        // Seen from the tarp, there is as much room as the new wind allows, not the old one.
+        controls.wind_heading_rad = 0.5 * std::f64::consts::PI;
+        let start = world.forecast(&controls).expect("warm enough").path[0];
+        assert!(start.y.abs() < 34.5, "{start}");
+    }
+
+    #[test]
+    fn a_light_box_is_walked_as_soon_as_it_could_be_launched() {
+        let controls = Controls {
+            auto_release: false,
+            ..asked(0.0, Steer::To(DVec2::new(10.0, 0.0)))
+        };
+        let params = Params {
+            payload_mass_kg: 0.2,
+            ..in_the_middle()
+        };
+        let mut world = ready(params, &controls, 10.3);
+        run_at(&mut world, &controls, 10.3, 40.0);
+        let (lift_kg, own_kg) = (world.lift_kg(), film_and_hoop_kg(&world));
+        assert!(lift_kg > world.weight_kg() && lift_kg < 1.4 * own_kg);
+        assert!(world.box_carried(), "waits in vain");
     }
 
     #[test]
@@ -2456,7 +2633,7 @@ mod tests {
                     // The launch is still possible, from there.
                     let forecast = world.forecast(&controls).expect("warm enough");
                     assert!(forecast.path[0].distance(from) < 2.0);
-                    world.launch();
+                    world.launch(&controls);
                     assert!(world.phase == Phase::Launching);
                 });
             }
@@ -2484,7 +2661,7 @@ mod tests {
         let from = world.cord_hand().x;
         // Both in the same step, as when they are clicked while the launch is paused.
         controls.steer = Steer::To(DVec2::new(-30.0, 0.0));
-        world.launch();
+        world.launch(&controls);
         while world.phase != Phase::Released {
             world.step(&controls);
             assert!(world.time_s < 500.0, "never let go");
@@ -2499,14 +2676,14 @@ mod tests {
             world.forecast(&calm()).is_none(),
             "will not launch by itself"
         );
-        world.launch();
+        world.launch(&calm());
         assert!(world.forecast(&calm()).is_some(), "but it does now");
     }
 
     #[test]
     fn a_balloon_without_enough_lift_is_not_expected_to_get_away() {
         let mut world = ready(in_the_middle(), &calm(), 9.0);
-        world.launch();
+        world.launch(&calm());
         assert!(world.phase == Phase::Released);
         let forecast = world.forecast(&calm()).expect("let go");
         assert!(forecast.hit.is_none() && !forecast.gets_away);
@@ -2549,13 +2726,13 @@ mod tests {
     #[test]
     fn without_enough_lift_the_box_is_let_go_at_once() {
         let mut world = ready(in_the_middle(), &calm(), 9.0);
-        world.launch();
+        world.launch(&calm());
         assert!(world.phase == Phase::Released);
         let mut world = ready(in_the_middle(), &calm(), warm());
         run_at(&mut world, &calm(), warm(), 5.0);
-        world.launch();
+        world.launch(&calm());
         assert!(world.phase == Phase::Launching, "{:?}", world.phase);
-        world.launch();
+        world.launch(&calm());
         assert!(world.phase == Phase::Released);
     }
 

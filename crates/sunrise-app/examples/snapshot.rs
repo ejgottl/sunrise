@@ -7,6 +7,7 @@ use std::future::Future;
 use std::io::Write;
 use std::task::{Context, Poll, Waker};
 use sunrise_app::{
+    app::limits::{self, within},
     renderer::Renderer,
     shapes::Shapes,
     stage::{Camera, Stage},
@@ -17,25 +18,25 @@ use sunrise_sim::{Controls, Params, Phase, Steer};
 ///
 /// The wind blows from west to east.
 #[derive(Parser)]
-#[command(name = "snapshot", version)]
+#[command(name = "snapshot", version, allow_negative_numbers = true)]
 struct Args {
     /// When to take the pictures, in seconds from the start
-    #[arg(short, long, required = true, num_args = 1.., value_name = "SECONDS")]
+    #[arg(short, long, required = true, num_args = 1.., value_name = "SECONDS", value_parser = within(0.0..=36_000.0))]
     times: Vec<f64>,
     /// Folder for the pictures. It has to exist
     #[arg(short, long, default_value = ".")]
     folder: std::path::PathBuf,
     /// Wind speed, in m/s
-    #[arg(short, long, default_value_t = 1.0)]
+    #[arg(short, long, default_value_t = 1.0, value_parser = within(limits::WIND_M_S))]
     wind: f64,
     /// Direct sunlight, in W/m²
-    #[arg(short, long, default_value_t = 1000.0)]
+    #[arg(short, long, default_value_t = 1000.0, value_parser = within(limits::SUNLIGHT_W_M2))]
     sunlight: f64,
     /// Where to send Ray before the launch, in metres from the middle of the field
-    #[arg(long, num_args = 2, value_names = ["EAST", "NORTH"], allow_negative_numbers = true)]
+    #[arg(long, num_args = 2, value_names = ["EAST", "NORTH"], value_parser = within(-1e3..=1e3))]
     walk: Option<Vec<f64>>,
     /// Where to look from: two angles in degrees, and a distance in metres
-    #[arg(long, num_args = 3, value_names = ["YAW", "PITCH", "DISTANCE"], allow_negative_numbers = true)]
+    #[arg(long, num_args = 3, value_names = ["YAW", "PITCH", "DISTANCE"], value_parser = within(-1e3..=1e3))]
     camera: Option<Vec<f64>>,
 }
 
@@ -81,7 +82,7 @@ fn main() {
     if let Some(&[yaw, pitch, distance_m]) = args.camera.as_deref() {
         camera.yaw_rad = yaw.to_radians();
         camera.pitch_rad = pitch.to_radians();
-        camera.distance_m = distance_m;
+        camera.distance_m = distance_m.max(1.0);
     }
     let mut stage = Stage::new(Params::assumed_launch(), &controls, camera);
     for time in times {

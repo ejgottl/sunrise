@@ -66,7 +66,7 @@ impl Timeline {
         if let Some(change) = self.changes.iter().find(|c| c.step == self.now) {
             *inputs = change.inputs;
             if change.let_go {
-                stage.world.launch();
+                stage.world.launch(&inputs.controls);
             }
         }
         stage.step(&inputs.controls);

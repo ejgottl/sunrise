@@ -2,14 +2,15 @@
 
 use clap::Parser;
 use std::ops::RangeInclusive;
-use sunrise_app::app::{Setup, limits};
+use sunrise_app::app::Setup;
+use sunrise_app::app::limits::{self, within};
 use sunrise_sim::Params;
 
 /// Simulates the launch of a solar balloon, in a window.
 ///
 /// The options say how everything is set at the start. All of it can also be changed in the window.
 #[derive(Parser)]
-#[command(name = "sunrise", version)]
+#[command(name = "sunrise", version, allow_negative_numbers = true)]
 pub struct Args {
     /// Wind speed, in m/s
     #[arg(short, long, default_value_t = 1.0, value_parser = within(limits::WIND_M_S))]
@@ -33,12 +34,7 @@ pub struct Args {
     #[arg(long, default_value_t = 30.0, value_parser = within(limits::LIGHT_PASSED_PERCENT))]
     light_passed: f64,
     /// Air temperature outside, in °C
-    #[arg(
-        long,
-        default_value_t = 15.0,
-        value_parser = within(limits::AIR_C),
-        allow_negative_numbers = true
-    )]
+    #[arg(long, default_value_t = 15.0, value_parser = within(limits::AIR_C))]
     air: f64,
     /// How fast the time runs: 1, 2, 4 or 8 times as fast as it really does
     #[arg(long, default_value_t = 1.0, value_parser = speed)]
@@ -86,22 +82,6 @@ impl Args {
 
 fn kilos(grams: RangeInclusive<f64>) -> RangeInclusive<f64> {
     grams.start() / 1e3..=grams.end() / 1e3
-}
-
-/// Reads a number that the controls in the window could be set to as well.
-fn within(range: RangeInclusive<f64>) -> impl Fn(&str) -> Result<f64, String> + Clone {
-    move |text| {
-        let number: f64 = text.parse().map_err(|_| "not a number".to_owned())?;
-        if range.contains(&number) {
-            Ok(number)
-        } else {
-            Err(format!(
-                "has to be from {} to {}",
-                range.start(),
-                range.end()
-            ))
-        }
-    }
 }
 
 fn speed(text: &str) -> Result<f64, String> {

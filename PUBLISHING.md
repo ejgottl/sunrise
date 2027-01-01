@@ -20,6 +20,8 @@ scripts/publish-github.sh
 
 ## Set up once
 
+These steps are for the original site. To publish a copy of your own, use your own Cloudflare account, domain and repository. First change `homepage` in `Cargo.toml` to your address and `name` in `wrangler.jsonc` to your own. Then use your names in place of `sunrise` and `ejgottl/sunrise` below.
+
 Never paste a token into a chat or a file.
 
 1. **Tokens.** Make one for GitHub and one for this computer, so either can be revoked alone. Limit each to the one account, with only **Workers Scripts: Edit**.

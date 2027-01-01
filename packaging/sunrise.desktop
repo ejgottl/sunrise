@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=sunrise
+GenericName=Solar Balloon Launch Simulator
+Comment=Launch a balloon with sunlight
+Exec=sunrise
+Icon=sunrise
+Terminal=false
+Categories=Education;Physics;
+Keywords=solar;balloon;launch;weather;physics;
+StartupWMClass=sunrise

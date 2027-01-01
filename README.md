@@ -1,6 +1,6 @@
 # sunrise
 
-**Launch a balloon with sunlight.** Version 0.9.0
+**Launch a balloon with sunlight.** Version 0.10.0
 
 ![A big grey balloon lifts a small blue box off a soccer field, with a person in a straw hat beside it](web/images/preview.jpg)
 
@@ -12,7 +12,25 @@ A solar balloon is a big, light, dark bag of air. The sun warms the air inside u
 
 ## Run it on your computer
 
-You need [Rust](https://rustup.rs). It has only been tested on Ubuntu.
+It has only been tested on Ubuntu. You need [Rust](https://rustup.rs), and the usual tools for building programs:
+
+```bash
+sudo apt install git build-essential
+```
+
+Get the code:
+
+```bash
+git clone https://github.com/ejgottl/sunrise.git
+```
+
+Everything below is run from its folder:
+
+```bash
+cd sunrise
+```
+
+Start it:
 
 ```bash
 cargo run --release -p sunrise-app
@@ -24,7 +42,15 @@ It can start with other settings, for example 3 m/s of wind and a 4 kg box:
 cargo run --release -p sunrise-app -- --wind 3 --payload 4
 ```
 
-This program and the two tools below list all their options with `-- --help`.
+To keep it, with an entry and an icon in your applications menu, run this. It is made for Linux desktops, on Wayland or X11, and installs only for you, without `sudo`:
+
+```bash
+scripts/install_linux.sh
+```
+
+With `--uninstall` it removes everything again. Once installed, `~/.local/bin/sunrise --help` lists the options.
+
+Run through `cargo`, this program and the two tools below list all their options with `-- --help`.
 
 Save pictures of a launch, at 60 and 566 seconds in a 1 m/s wind:
 
@@ -45,11 +71,12 @@ cargo run --release -p sunrise-sim --example launch_log -- --wind 1 --sunlight 1
 | `crates/sunrise-sim` | The physics, without graphics. Every number that affects a launch is in `src/params.rs`. |
 | `crates/sunrise-app` | The 3D view and controls, for the window and the web. |
 | `web` | The landing page, the page around the simulator, and license texts that some packages leave out. |
-| `scripts` | Building, checking and publishing. |
-| [NOTES.md](NOTES.md) | How the model works, what is assumed, and open questions. |
+| `packaging` | The entry for the applications menu. Its icon is `web/icon.svg`. |
+| `scripts` | Building, installing, checking and publishing. |
+| [NOTES.md](NOTES.md) | How the model works, what is assumed, and ideas for later. |
 | [PUBLISHING.md](PUBLISHING.md) | How the site gets online. |
 
-Building the site also needs `python3`, the WebAssembly target and a matching `wasm-bindgen`:
+Building the site also needs `python3`, 3.11 or newer, the WebAssembly target and a matching `wasm-bindgen`:
 
 ```bash
 rustup target add wasm32-unknown-unknown
@@ -59,10 +86,16 @@ rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 ```
 
-Build it into `dist/`. The file `dist/app/index.html` is the whole simulator, and also works when you open it by double-clicking:
+Build it into `dist/`:
 
 ```bash
 scripts/build-web.sh
+```
+
+Look at it on your computer, at <http://127.0.0.1:8417>. Stop it with Ctrl+C:
+
+```bash
+scripts/serve.py
 ```
 
 Run every check, and build the site:
@@ -70,6 +103,17 @@ Run every check, and build the site:
 ```bash
 scripts/check-all.sh
 ```
+
+### What gets built, and what to copy
+
+| What | Where it ends up | To use it elsewhere |
+|---|---|---|
+| Desktop app | `target/release/sunrise`, after `cargo build --release -p sunrise-app` | Copy this one file. It needs no others, but it only runs on the kind of system it was built on, and not on a much older one. |
+| Its menu entry and icon | `packaging/sunrise.desktop` and `web/icon.svg` | `scripts/install_linux.sh --help` shows where they go. The icon has to be called `sunrise.svg` there. In the entry, put the whole path of the program after `Exec=`. |
+| Simulator as a web page | `dist/app/index.html` | Copy this one file, and double-click it to start. It works offline, and on any web server. |
+| Whole site, with the landing page | `dist/` | Copy everything in it to the top folder of a web server. The landing page doesn't work by double-clicking. `_headers` is only for Cloudflare. |
+
+To give the simulator to others, the web page is the better choice: it includes the license notices of the packages inside it. The desktop app doesn't.
 
 ## Who made it
 

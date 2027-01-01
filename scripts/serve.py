@@ -2,6 +2,7 @@
 """Serve dist/ on this computer with the headers Cloudflare will send: http://127.0.0.1:8417"""
 
 import http.server
+import sys
 from pathlib import Path
 
 DIST = Path(__file__).resolve().parent.parent / "dist"
@@ -19,4 +20,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
 
+if not (DIST / "_headers").is_file():
+    sys.exit("There is no site in dist/ yet. Build it first: scripts/build-web.sh")
+print("The site is at http://127.0.0.1:8417. Press Ctrl+C to stop.", flush=True)
 http.server.ThreadingHTTPServer(("127.0.0.1", 8417), Handler).serve_forever()

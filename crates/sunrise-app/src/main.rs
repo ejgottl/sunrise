@@ -9,7 +9,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 760.0])
-            .with_app_id("sunrise"),
+            .with_app_id("sunrise") // as in packaging/sunrise.desktop, which also has the icon
+            .with_icon(eframe::egui::IconData::default()), // not egui's own
         ..Default::default()
     };
     eframe::run_native(

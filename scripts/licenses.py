@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WEB = "wasm32-unknown-unknown"
 NOTICE = re.compile(r"(licen[sc]e|copying|copyright|notice|unlicense|authors)", re.I)
-# These only ask that notices are kept. Never add a copyleft license (GPL, LGPL, AGPL, MPL) without asking Eric.
+# These only ask that notices are kept. Never add a copyleft license (GPL, LGPL, AGPL, MPL) without asking.
 FITS = {
     "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "0BSD",
     "BSL-1.0", "Unlicense", "Unicode-3.0", "OFL-1.1", "Ubuntu-font-1.0",
