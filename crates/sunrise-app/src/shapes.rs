@@ -193,7 +193,7 @@ impl Shapes {
         self.path_start = self.indices.len() as u32;
         let color = if forecast.hit.is_some() {
             PATH_HITS
-        } else if forecast.is_close() {
+        } else if forecast.is_close() || !forecast.gets_away {
             PATH_CLOSE
         } else {
             PATH_CLEAR

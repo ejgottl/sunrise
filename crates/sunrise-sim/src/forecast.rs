@@ -26,6 +26,9 @@ pub(crate) const HOOP_BELOW: f64 = 0.62;
 /// Lowest the middle of the film gets when blown over, and its widest radius, likewise.
 const LOWEST: f64 = 0.46;
 const WIDEST: f64 = 0.47;
+/// Where its middle is when the film is just high enough to be walked, likewise.
+const LOW: f64 = 0.85;
+const LOW_WITH_WIND: f64 = 0.64;
 /// Cool air below the warm air, compared with it: in a balloon that stands upright, and what the wind
 /// adds to that when it blows the balloon over. Once let go, that leaves again in this time. Measured.
 const COOL_LEFT: f64 = 0.22;
@@ -66,8 +69,10 @@ pub struct Forecast {
     /// Of the box, from where it is now until it is above everything, or the balloon is caught.
     pub path: Vec<DVec3>,
     pub hit: Option<Hit>,
-    /// What it gets closest to on the way, and how close, in metres.
+    /// What it gets closest to once it is let go, and how close, in metres.
     pub nearest: Option<(Kind, f64)>,
+    /// Whether the box gets above everything.
+    pub gets_away: bool,
 }
 
 /// Closer than this, the forecast is not good enough to tell whether the balloon stays clear.
@@ -118,9 +123,9 @@ impl Start<'_> {
         self.balloon_velocity = DVec3::ZERO;
     }
 
-    /// Whether the film is too close to the grass to walk the balloon upwind.
-    pub fn too_low_to_walk(&self) -> bool {
-        self.balloon.z < 0.85 * self.params.diameter_m
+    /// Whether the film is too close to the grass to walk the balloon, with the wind or another way.
+    pub fn too_low_to_walk(&self, with_wind: bool) -> bool {
+        self.balloon.z < if with_wind { LOW_WITH_WIND } else { LOW } * self.params.diameter_m
     }
 }
 
@@ -177,6 +182,7 @@ pub(crate) fn forecast(s: &Start) -> Forecast {
             velocity = (balloon - was) / STEP_S;
             if w.over() {
                 walk = None;
+                next_look_m = moved_m; // from here on, how close it gets counts
             }
         } else {
             box_velocity.z -= GRAVITY_M_S2 * STEP_S;
@@ -211,7 +217,7 @@ pub(crate) fn forecast(s: &Start) -> Forecast {
             let (rod, gap_m, place) = closest(s, balloon, box_at);
             next_look_m = moved_m + 0.3 * gap_m;
             if let Some(rod) = rod {
-                if out.nearest.is_none_or(|n| gap_m < n.1) {
+                if walk.is_none() && out.nearest.is_none_or(|n| gap_m < n.1) {
                     out.nearest = Some((rod.kind, gap_m));
                 }
                 if gap_m <= 0.0 {
@@ -228,6 +234,7 @@ pub(crate) fn forecast(s: &Start) -> Forecast {
             out.path.push(box_at);
         }
         if box_at.z > TOWER_HEIGHT_M + 2.0 {
+            out.gets_away = true;
             break;
         }
     }

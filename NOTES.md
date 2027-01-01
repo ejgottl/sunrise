@@ -240,10 +240,11 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
 - Asked to go somewhere, Ray sets out once the balloon carries itself and its film is 1.7 m off the
   grass, and takes the box along. The pace leaves at most 0.25 m/s more wind on the balloon than
   there is, or 0.6 m/s in all, and is never above 1 m/s. So it is slow against the wind and quick with
-  it. With the wind Ray can always go, because the balloon rises then. The launch waits until Ray is there.
+  it. With the wind the balloon rises as they go, so 0.5 m is enough to set out. The launch waits until Ray is there.
 - In 2 m/s the film is too low for that until the balloon pulls with about 3.6 kg, some 9 minutes
-  after the start. In 3 m/s it never gets there, which fits the builder's "not feasible at higher wind
-  speeds".
+  after the start, and in 2.2 m/s until 12:30. In 2.4 m/s it is 1.4 m up after 13 minutes, and in 3 m/s
+  only 0.4 m. That fits the builder's "not feasible at higher wind speeds". Until 0.7.0 Ray could
+  always go with the wind, and then dragged the film over the grass from 3 m/s on.
 - At the launch Ray runs with the wind, wherever the last request was. Asked again during
   the run, Ray goes that way instead, at 1.3 to 2.5 m/s.
 - Ray can be sent anywhere on the field in front of the goals.

@@ -469,7 +469,7 @@ impl App {
             ui.set_min_height(TWO_LINES);
             let color = match &self.path {
                 Some(path) if path.hit.is_some() => Color32::from_rgb(255, 120, 95),
-                Some(path) if path.is_close() => Color32::from_rgb(240, 175, 80),
+                Some(path) if path.is_close() || !path.gets_away => Color32::from_rgb(240, 175, 80),
                 Some(_) => Color32::from_rgb(110, 205, 130),
                 None => Color32::from_gray(160),
             };
@@ -503,6 +503,7 @@ impl App {
                 name(hit.kind),
                 (hit.place - from).truncate().length()
             ),
+            _ if !path.gets_away => "Not expected to climb away: too little lift.".to_owned(),
             (None, Some((kind, gap_m))) if path.is_close() => format!(
                 "Might just clear everything: {:.0} m from {}.",
                 gap_m,
@@ -658,10 +659,10 @@ impl App {
                 let coming = self.stage.world.warmth_coming(&self.inputs.controls);
                 let needed = self.stage.world.warmth_needed_now();
                 let too_low = self.stage.world.too_low_to_walk();
-                let windy = self.inputs.controls.wind_speed_m_s > 2.5;
+                let windy = self.inputs.controls.wind_speed_m_s > 2.2; // measured, in full sun
                 let text = match needed {
                     Some(needed) if too_low && coming >= needed && windy => {
-                        "Ray can't walk the balloon that way. In this much wind, its film would drag over the grass. Walk with the wind instead, or press “Launch now” once there is enough lift.".to_owned()
+                        "Ray waits for the balloon to rise, or its film would drag over the grass. In this much wind it may never rise enough. Press “Launch now” once there is enough lift, to go from here.".to_owned()
                     }
                     Some(needed) if too_low && coming >= needed => {
                         "Ray waits for the balloon to rise before walking it there, or its film would drag over the grass. It rises as it warms.".to_owned()
@@ -738,14 +739,16 @@ impl App {
         }
     }
 
-    /// Walks Ray while arrow keys are held, and stops when they are let go. Only then, so that playing
-    /// the launch again is left alone.
+    /// Walks Ray while arrow keys are held, and stops when they are let go, or go to something else, such as
+    /// a number that is typed. Only then, so that playing the launch again is left alone.
     fn steer_with_keys(&mut self, ui: &egui::Ui) {
         use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
         let phase = self.stage.world.readout().phase;
-        let can = matches!(phase, Phase::Heating | Phase::Launching)
-            && !self.scrubbing
-            && ui.memory(|m| m.focused().is_none());
+        if self.scrubbing {
+            return;
+        }
+        let walks = matches!(phase, Phase::Heating | Phase::Launching);
+        let can = walks && ui.memory(|m| m.focused().is_none());
         let way = ui.input(|i| {
             let held = |key| f64::from(u8::from(can && i.key_down(key)));
             self.stage.over_grass(
@@ -754,7 +757,8 @@ impl App {
             )
         });
         let held = way != DVec2::ZERO;
-        if held || self.keys_held && can {
+        let replaying = self.timeline.now() < self.timeline.end();
+        if held || self.keys_held && walks && !replaying {
             self.steer(Steer::Way(way));
         }
         self.keys_held = held;

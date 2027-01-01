@@ -92,6 +92,10 @@ const THERE_M: f64 = 0.05;
 const CLEAR_TO_SET_OUT_M: f64 = 2.0;
 /// Asked to go, they set out a little sooner.
 const CLEAR_WHEN_ASKED_M: f64 = 1.7;
+/// With the wind, which lets the balloon rise, this is enough to set out, and then to go on. Measured:
+/// from 3 m/s on, the film lies on the grass, and would be dragged all the way.
+const CLEAR_WITH_WIND_M: f64 = 0.5;
+const CLEAR_TO_GO_ON_WITH_WIND_M: f64 = 0.2;
 const CLEAR_TO_WALK_FAST_M: f64 = 1.5;
 const CLEAR_TO_WALK_M: f64 = 1.0;
 /// Slowest part of the full pace, so that the walk always ends.
@@ -252,8 +256,9 @@ pub struct World {
     /// Where the person stands, and how fast they walk, once they were asked to go somewhere.
     place: Option<DVec3>,
     velocity: DVec3,
-    /// What they were asked before the launch walk began, which is over then.
-    asked_before: Steer,
+    /// What they were asked before the launch walk began, which is over then. `None` until the first step
+    /// of a launch that was started by hand.
+    asked_before: Option<Steer>,
     launch: LaunchWalk,
     /// Upward pull of the line on the box.
     box_pull_n: f64,
@@ -363,6 +368,11 @@ fn way(steer: Steer, from: DVec3) -> Option<(DVec3, f64)> {
         }
         Steer::Way(way) => Some((way.normalize_or_zero().extend(0.0), f64::INFINITY)),
     }
+}
+
+/// Whether going this way takes enough of the wind off the balloon for it to rise.
+fn with_wind(wind: DVec3, way: DVec3) -> bool {
+    wind.dot(way) > 0.5 * wind.length().max(0.2)
 }
 
 /// How fast the person can walk this way with the balloon, for so much more wind on it.
@@ -517,7 +527,7 @@ impl World {
             walks: false,
             place: None,
             velocity: DVec3::ZERO,
-            asked_before: Steer::Unasked,
+            asked_before: None,
             launch: LaunchWalk::default(),
             box_pull_n: 0.0,
             phase: Phase::Filling,
@@ -599,6 +609,7 @@ impl World {
     /// Starts the launch walk. Without enough lift for it, or if it has begun, lets go at once.
     pub fn launch(&mut self) {
         if self.phase == Phase::Heating && self.lift_kg() > self.weight_kg() {
+            self.asked_before = None; // a place asked for just now was for before the launch
             self.enter(Phase::Launching);
         } else {
             self.release();
@@ -782,7 +793,7 @@ impl World {
             let left_m = room_for_launch_m(controls) - self.walked_m;
             let to_go = left_m > 0.01;
             let clear_m = self.lowest_film_m();
-            let clear = clear_m > self.clear_to_go_m();
+            let clear = clear_m > self.clear_to_go_m(false);
             let goes = to_go && ready && clear;
             self.walks = goes || self.walk_m_s > 0.0;
             if goes || self.walk_m_s == 0.0 {
@@ -818,9 +829,8 @@ impl World {
         let to_go = way != DVec3::ZERO && far_m > THERE_M;
         let wind = wind_at(controls, self.balloon_centre().z);
         let clear_m = self.lowest_film_m();
-        // Going with the wind lets the balloon rise.
-        let with_wind = wind.dot(way) > 0.5 * wind.length().max(0.2);
-        let clear = with_wind || clear_m > self.clear_to_go_m();
+        let with_wind = with_wind(wind, way);
+        let clear = clear_m > self.clear_to_go_m(with_wind);
         let goes = to_go && ready && clear;
         let moves = self.velocity != DVec3::ZERO;
         self.walks = to_go || moves;
@@ -855,9 +865,13 @@ impl World {
         self.place = Some(there);
     }
 
-    /// How high the lowest film has to be to walk the balloon, other than with the wind.
-    fn clear_to_go_m(&self) -> f64 {
-        if self.carried > 0.0 {
+    /// How high the lowest film has to be to walk the balloon.
+    fn clear_to_go_m(&self, with_wind: bool) -> f64 {
+        if with_wind && self.carried > 0.0 {
+            CLEAR_TO_GO_ON_WITH_WIND_M
+        } else if with_wind {
+            CLEAR_WITH_WIND_M
+        } else if self.carried > 0.0 {
             CLEAR_TO_WALK_M
         } else if self.place.is_some() {
             CLEAR_WHEN_ASKED_M
@@ -880,7 +894,7 @@ impl World {
         match controls.steer {
             Steer::Way(DVec2::ZERO) => Steer::Unasked,
             Steer::Way(_) => controls.steer,
-            steer if steer == self.asked_before => Steer::Unasked,
+            steer if self.asked_before.is_none_or(|before| before == steer) => Steer::Unasked,
             steer => steer,
         }
     }
@@ -1014,8 +1028,13 @@ impl World {
     /// is enough lift, or now if there is. `None` if this sun will not give enough, or after the end.
     pub fn forecast(&self, controls: &Controls) -> Option<Forecast> {
         let p = &self.params;
-        let needed_kg = self.weight_kg() + p.release_spare_kg;
         let held = self.on_cord();
+        // Once the person is on the way, there is no more waiting for spare lift.
+        let needed_kg = if self.phase == Phase::Launching {
+            self.weight_kg()
+        } else {
+            self.weight_kg() + p.release_spare_kg
+        };
         // How much it will hold, if it is still being filled.
         let filling = matches!(self.phase, Phase::Filling | Phase::Standing);
         let warm_kg = if filling {
@@ -1099,16 +1118,21 @@ impl World {
                 }
                 _ => None,
             };
+            let too_low = |start: &forecast::Start| {
+                let way = goal.map_or(DVec3::ZERO, |goal| (goal - here).normalize_or_zero());
+                let wind = wind_at(controls, start.balloon.z);
+                start.too_low_to_walk(with_wind(wind, way))
+            };
             if matches!(controls.steer, Steer::To(_)) {
                 // They wait with that until the balloon has enough lift to rise off the grass.
-                while start.too_low_to_walk() && start.lift_kg < 0.97 * coming_kg {
+                while too_low(&start) && start.lift_kg < 0.97 * coming_kg {
                     start.lift_kg += 0.1;
                     start.warm_m3 = (warm_kg + start.lift_kg) / self.outside_density();
                     start.lean();
                 }
             }
             if let Some(goal) = goal
-                && (!start.too_low_to_walk() || (goal - here).dot(upwind) < 0.0)
+                && !too_low(&start)
             {
                 stand(&mut start, goal);
             } else {
@@ -1254,8 +1278,8 @@ impl World {
     }
 
     fn advance_phase(&mut self, controls: &Controls, dt: f64) {
-        if self.phase != Phase::Launching {
-            self.asked_before = controls.steer;
+        if self.phase != Phase::Launching || self.asked_before.is_none() {
+            self.asked_before = Some(controls.steer);
         }
         match self.phase {
             Phase::Filling => {
@@ -2212,18 +2236,85 @@ mod tests {
     }
 
     #[test]
-    fn in_strong_wind_the_balloon_is_not_dragged_upwind() {
-        let controls = asked(4.0, Steer::To(DVec2::new(-30.0, 0.0)));
-        let mut world = ready(Params::assumed_launch(), &controls, 14.0);
-        let from = world.cord_hand();
-        run(&mut world, &controls, 60.0);
-        assert_eq!(from, world.cord_hand());
-        assert!(world.too_low_to_walk() && world.phase == Phase::Heating);
-        // The launch is still possible, from there.
-        let forecast = world.forecast(&controls).expect("warm enough");
-        assert!(forecast.path[0].distance(from) < 2.0);
+    fn in_strong_wind_the_balloon_is_not_dragged_over_the_grass() {
+        std::thread::scope(|s| {
+            for to in [DVec2::new(-30.0, 0.0), DVec2::new(20.0, 5.0)] {
+                s.spawn(move || {
+                    let controls = asked(4.0, Steer::To(to));
+                    let mut world = ready(Params::assumed_launch(), &controls, 14.0);
+                    let from = world.cord_hand();
+                    run(&mut world, &controls, 40.0);
+                    assert_eq!(from, world.cord_hand());
+                    assert!(world.too_low_to_walk() && world.phase == Phase::Heating);
+                    // The launch is still possible, from there.
+                    let forecast = world.forecast(&controls).expect("warm enough");
+                    assert!(forecast.path[0].distance(from) < 2.0);
+                    world.launch();
+                    assert!(world.phase == Phase::Launching);
+                });
+            }
+        });
+    }
+
+    /// Held in this wind, with just enough lift to carry everything.
+    fn barely_lifts(controls: &Controls) -> World {
+        let mut extra_k = 13.0;
+        let mut world = ready(Params::assumed_launch(), controls, extra_k);
+        while world.lift_kg() < world.weight_kg() + 0.05 {
+            extra_k += 0.1;
+            run_at(&mut world, controls, extra_k, 0.5);
+        }
+        world
+    }
+
+    #[test]
+    fn a_place_asked_for_just_before_the_launch_does_not_steer_the_run() {
+        let mut controls = Controls {
+            auto_release: false,
+            ..asked(1.5, Steer::Unasked)
+        };
+        let mut world = barely_lifts(&controls);
+        let from = world.cord_hand().x;
+        // Both in the same step, as when they are clicked while the launch is paused.
+        controls.steer = Steer::To(DVec2::new(-30.0, 0.0));
         world.launch();
-        assert!(world.phase == Phase::Launching);
+        while world.phase != Phase::Released {
+            world.step(&controls);
+            assert!(world.time_s < 500.0, "never let go");
+        }
+        assert!(world.launch.spot.x > from, "ran against the wind");
+    }
+
+    #[test]
+    fn the_forecast_follows_a_launch_with_little_lift() {
+        let mut world = barely_lifts(&calm());
+        assert!(
+            world.forecast(&calm()).is_none(),
+            "will not launch by itself"
+        );
+        world.launch();
+        assert!(world.forecast(&calm()).is_some(), "but it does now");
+    }
+
+    #[test]
+    fn a_balloon_without_enough_lift_is_not_expected_to_get_away() {
+        let mut world = ready(Params::assumed_launch(), &calm(), 9.0);
+        world.launch();
+        assert!(world.phase == Phase::Released);
+        let forecast = world.forecast(&calm()).expect("let go");
+        assert!(forecast.hit.is_none() && !forecast.gets_away);
+    }
+
+    #[test]
+    fn what_stands_behind_the_person_is_not_a_close_call() {
+        let (world, mut controls) = about_to_launch(1.5, 0.0, true);
+        controls.steer = Steer::To(DVec2::new(-46.0, 0.0));
+        let forecast = world.forecast(&controls).expect("warm enough");
+        assert!(
+            forecast.gets_away && !forecast.is_close(),
+            "{:?}",
+            forecast.nearest
+        );
     }
 
     #[test]
