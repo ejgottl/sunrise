@@ -137,7 +137,7 @@ impl Timeline {
 mod tests {
     use super::*;
     use crate::stage::Camera;
-    use sunrise_sim::Params;
+    use sunrise_sim::{Params, Steer};
 
     fn start() -> (Stage, Inputs, Timeline) {
         let inputs = Inputs {
@@ -146,6 +146,7 @@ mod tests {
                 wind_heading_rad: 0.0,
                 sunlight_w_m2: 1000.0,
                 auto_release: true,
+                steer: Steer::Unasked,
             },
             wind_from_deg: 270.0,
         };

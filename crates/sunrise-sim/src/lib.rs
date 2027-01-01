@@ -14,7 +14,7 @@ pub mod shade;
 pub mod thermal;
 pub mod world;
 
-pub use params::{Controls, Params};
+pub use params::{Controls, Params, Steer};
 pub use world::{Phase, Readout, World};
 
 /// Length of one call to [`World::step`].

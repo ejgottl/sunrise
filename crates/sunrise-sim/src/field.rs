@@ -4,12 +4,14 @@
 //! far a point is from one. The origin is where the mouth of the balloon lies at the start, in the
 //! middle of a soccer field that runs from west to east.
 
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 
 /// Half the length and width of the soccer field. 100 by 64 m, a common size.
 pub const PITCH_HALF_M: [f64; 2] = [50.0, 32.0];
 /// How far the person goes from the middle: just past the lines, short of the poles and the trees.
 pub const WALK_HALF_M: [f64; 2] = [53.0, 34.5];
+/// Places to launch from are in front of the goals, which would be between the person and the balloon.
+const LAUNCH_HALF_M: [f64; 2] = [46.0, 34.0];
 /// The trees stand on a rectangle around it.
 const TREES_HALF_M: [f64; 2] = [61.0, 43.0];
 const TREE_APART_M: f64 = 8.5;
@@ -72,6 +74,12 @@ impl Tree {
 /// Always the same number from 0 to 1 for the same input.
 fn scatter(n: usize, salt: f64) -> f64 {
     ((n as f64 * 12.9898 + salt * 78.233).sin() * 43_758.547).rem_euclid(1.0)
+}
+
+/// The nearest place to this one that the balloon can be walked to.
+pub fn launch_place(place: DVec2) -> DVec3 {
+    let most = DVec2::from(LAUNCH_HALF_M);
+    place.clamp(-most, most).extend(0.0)
 }
 
 pub fn trees() -> Vec<Tree> {

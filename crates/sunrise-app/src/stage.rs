@@ -2,7 +2,7 @@
 
 use crate::renderer::View;
 use crate::shapes::Shapes;
-use glam::{DVec3, Vec3};
+use glam::{DVec2, DVec3, Vec3};
 use sunrise_sim::envelope::{RINGS, SEGMENTS, point};
 use sunrise_sim::{
     Controls, FRAME_DT_S, Params, Phase, World, field, forecast::Forecast, world::wind_at,
@@ -284,6 +284,20 @@ impl Stage {
         }
     }
 
+    /// The place on the grass that is seen at a place in the picture, if it is not the sky. See
+    /// [`View::towards`].
+    pub fn grass_at(&self, view: &View, right: f32, up: f32, aspect: f32) -> Option<DVec2> {
+        let ahead = view.towards(right, up, aspect).as_dvec3();
+        let eye = self.focus + view.eye.as_dvec3();
+        (ahead.z < -1e-3).then(|| (eye - ahead * (eye.z / ahead.z)).truncate())
+    }
+
+    /// A direction over the grass, as seen by the camera: rightwards and away from it.
+    pub fn over_grass(&self, right: f64, away: f64) -> DVec2 {
+        let ahead = -DVec2::from_angle(self.camera.yaw_rad);
+        (ahead * away - ahead.perp() * right).normalize_or_zero()
+    }
+
     /// Fills `shapes` and returns how to look at them.
     pub fn draw(&self, controls: &Controls, path: Option<&Forecast>, shapes: &mut Shapes) -> View {
         let c = &self.camera;
@@ -326,6 +340,9 @@ impl Stage {
         if let Some(path) = path {
             shapes.path(path, eye);
         }
+        if let Some(place) = self.world.going_to(controls) {
+            shapes.goal(place, eye);
+        }
 
         // Cover everything near the balloon and, while it is low, the ground its shadow falls on.
         let height = self.world.balloon_centre().z;
@@ -358,6 +375,39 @@ impl Stage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sunrise_sim::Steer;
+
+    #[test]
+    fn a_click_finds_the_grass_that_is_seen_there() {
+        let controls = Controls {
+            wind_speed_m_s: 1.0,
+            wind_heading_rad: 0.0,
+            sunlight_w_m2: 1000.0,
+            auto_release: true,
+            steer: Steer::Unasked,
+        };
+        for from_ground in [false, true] {
+            let camera = Camera {
+                pitch_rad: 0.5,
+                from_ground,
+                ..Camera::default()
+            };
+            let stage = Stage::new(Params::assumed_launch(), &controls, camera);
+            let view = stage.draw(&controls, None, &mut Shapes::default());
+            let at = |right, up| stage.grass_at(&view, right, up, 1.5);
+            // The camera looks straight at the focus, and the grass behind that is further away.
+            let eye = stage.focus + view.eye.as_dvec3();
+            let ahead = stage.focus - eye;
+            let wanted = (eye - ahead * (eye.z / ahead.z)).truncate();
+            let middle = at(0.0, 0.0).expect("looks down");
+            assert!(middle.distance(wanted) < 0.01, "{middle}, not {wanted}");
+            let right = at(0.3, 0.0).unwrap() - middle;
+            assert!(right.normalize().dot(stage.over_grass(1.0, 0.0)) > 0.99);
+            let nearer = at(0.0, -0.3).unwrap() - middle;
+            assert!(nearer.normalize().dot(stage.over_grass(0.0, -1.0)) > 0.99);
+            assert!(at(0.0, 5.0).is_none(), "that is the sky");
+        }
+    }
 
     /// Part of the time that film is where the person is, and how far film on the ground reaches
     /// over the edge of the tarp. The wind turns round after 220 s, and the second part stops there.
@@ -367,6 +417,7 @@ mod tests {
             wind_heading_rad: 0.0,
             sunlight_w_m2: 1000.0,
             auto_release: true,
+            steer: Steer::Unasked,
         };
         // Fills fast, to get past it sooner.
         let params = Params {

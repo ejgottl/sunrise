@@ -22,7 +22,7 @@ use crate::envelope::{
 };
 use crate::field::{self, Kind, Rod};
 use crate::forecast::{self, Forecast};
-use crate::params::{Controls, Params};
+use crate::params::{Controls, Params, Steer};
 use crate::shade::shadow_area;
 use crate::thermal::{Flows, GRAVITY_M_S2, Heat, Surroundings, air_density};
 use glam::{DQuat, DVec2, DVec3};
@@ -76,10 +76,22 @@ const ROOM_FOR_LAUNCH_S: f64 = 10.0;
 const WALK_UP_TO_WIND_M_S: f64 = 2.5;
 /// A slow walk, because the balloon lags behind and would be pulled down to the grass.
 const WALK_UPWIND_M_S: f64 = 0.25;
+/// Asked to go somewhere, the person goes as fast as leaves this much wind on the balloon, or the wind
+/// there is and the pace above, and never faster than a walk.
+const WIND_WHILE_WALKED_M_S: f64 = 0.6;
+const WALK_M_S: f64 = 1.0;
+/// With the wind, which makes the balloon rise, and to a stop.
+const GENTLY_M_S2: f64 = 0.06;
+/// Slowest when asked to run another way than the wind blows at the launch.
+const RUN_AT_LEAST_M_S: f64 = 1.3;
+/// As near to the place as anyone would ask for.
+const THERE_M: f64 = 0.05;
 /// Walking pulls the balloon down, and its film must not drag over the grass. So the person sets out
 /// with the film this far off the ground, walks at full pace only above the second height, and at the
 /// last stops and puts the box down again, until it has risen.
 const CLEAR_TO_SET_OUT_M: f64 = 2.0;
+/// Asked to go, they set out a little sooner.
+const CLEAR_WHEN_ASKED_M: f64 = 1.7;
 const CLEAR_TO_WALK_FAST_M: f64 = 1.5;
 const CLEAR_TO_WALK_M: f64 = 1.0;
 /// Slowest part of the full pace, so that the walk always ends.
@@ -235,8 +247,13 @@ pub struct World {
     turn_m_s: f64,
     /// 0 with the box on the ground, 1 while it is carried.
     carried: f64,
-    /// Whether the walk upwind is going on.
-    walks_upwind: bool,
+    /// Whether the walk before the launch is going on, or still has to start.
+    walks: bool,
+    /// Where the person stands, and how fast they walk, once they were asked to go somewhere.
+    place: Option<DVec3>,
+    velocity: DVec3,
+    /// What they were asked before the launch walk began, which is over then.
+    asked_before: Steer,
     launch: LaunchWalk,
     /// Upward pull of the line on the box.
     box_pull_n: f64,
@@ -283,6 +300,7 @@ pub(crate) struct LaunchWalk {
     pub lets_out: bool,
     let_out_s: f64,
     carries_box_s: f64,
+    pub steer: Steer,
 }
 
 impl LaunchWalk {
@@ -291,10 +309,14 @@ impl LaunchWalk {
     pub fn step(&mut self, wind: DVec3, cord: DVec3, goes: bool, carries_box: bool, dt: f64) {
         let overhead = cord.truncate().length() < OVERHEAD_LEAN * cord.z;
         let count = |so_far: f64, goes_on: bool| if goes_on { so_far + dt } else { 0.0 };
-        let wanted = if goes {
-            wind + KEEP_UNDER_PER_S * DVec3::new(cord.x, cord.y, 0.0)
-        } else {
-            DVec3::ZERO
+        let under = wind + KEEP_UNDER_PER_S * DVec3::new(cord.x, cord.y, 0.0);
+        let wanted = match way(self.steer, self.spot) {
+            _ if !goes => DVec3::ZERO,
+            None => under,
+            Some((way, far_m)) => {
+                let fast = under.dot(way).clamp(RUN_AT_LEAST_M_S, JOG_M_S);
+                way * fast.min((2.0 * JOG_OFF_M_S2 * far_m).sqrt())
+            }
         };
         self.velocity +=
             (wanted.clamp_length_max(JOG_M_S) - self.velocity).clamp_length_max(JOG_OFF_M_S2 * dt);
@@ -328,6 +350,26 @@ impl LaunchWalk {
         let most = LET_OUT_M_S * dt;
         now_m + (params.launch_cord_m + more_m - now_m).clamp(-most, most)
     }
+}
+
+/// Which way the person was asked to go from where they are, and how far. No way at all means to stand still.
+fn way(steer: Steer, from: DVec3) -> Option<(DVec3, f64)> {
+    match steer {
+        Steer::Unasked => None,
+        Steer::To(place) => {
+            let to_go = field::launch_place(place) - from;
+            let far_m = to_go.truncate().length();
+            Some((to_go.normalize_or_zero(), far_m))
+        }
+        Steer::Way(way) => Some((way.normalize_or_zero().extend(0.0), f64::INFINITY)),
+    }
+}
+
+/// How fast the person can walk this way with the balloon, for so much more wind on it.
+fn walking_speed_m_s(wind: DVec3, way: DVec3, more_m_s: f64) -> f64 {
+    let (along, most) = (wind.dot(way), wind.length() + more_m_s);
+    let fastest = along + (along.powi(2) + most.powi(2) - wind.length_squared()).sqrt();
+    fastest.min(WALK_M_S)
 }
 
 fn smooth(x: f64) -> f64 {
@@ -472,7 +514,10 @@ impl World {
             walk_m_s: 0.0,
             turn_m_s: 0.0,
             carried: 0.0,
-            walks_upwind: false,
+            walks: false,
+            place: None,
+            velocity: DVec3::ZERO,
+            asked_before: Steer::Unasked,
             launch: LaunchWalk::default(),
             box_pull_n: 0.0,
             phase: Phase::Filling,
@@ -573,7 +618,10 @@ impl World {
             let along = DVec3::Z.cross(self.upwind);
             self.launch = LaunchWalk {
                 spot: DVec3::new(hand.x, hand.y, 0.0),
-                velocity: self.upwind * self.walk_m_s + along * self.turn_m_s,
+                velocity: match self.place {
+                    Some(_) => self.velocity,
+                    None => self.upwind * self.walk_m_s + along * self.turn_m_s,
+                },
                 ..LaunchWalk::default()
             };
         }
@@ -624,10 +672,10 @@ impl World {
 
     /// Where the person holds the launch cord.
     pub fn cord_hand(&self) -> DVec3 {
-        let spot = if self.phase == Phase::Launching {
-            self.launch.spot
-        } else {
-            self.mouth_place() + self.upwind * (CORD_HAND_UPWIND_M + self.walked_m)
+        let spot = match self.place {
+            _ if self.phase == Phase::Launching => self.launch.spot,
+            Some(place) => place,
+            None => self.mouth_place() + self.upwind * (CORD_HAND_UPWIND_M + self.walked_m),
         };
         spot + DVec3::Z * CORD_HAND_HEIGHT_M
     }
@@ -725,18 +773,18 @@ impl World {
             let most = CORD_OUT_M_S * dt;
             self.cord_m += (wanted - self.cord_m).clamp(-most, most);
 
+            let ready = carries_itself && self.cord_m >= self.params.launch_cord_m - 1e-9;
+            let asked = controls.steer != Steer::Unasked;
+            if asked || self.place.is_some() {
+                self.walk_as_asked(controls, ready, dt);
+                return self.place_box(turn);
+            }
             let left_m = room_for_launch_m(controls) - self.walked_m;
             let to_go = left_m > 0.01;
-            let ready = carries_itself && self.cord_m >= self.params.launch_cord_m - 1e-9;
             let clear_m = self.lowest_film_m();
-            let clear = clear_m
-                > if self.carried > 0.0 {
-                    CLEAR_TO_WALK_M
-                } else {
-                    CLEAR_TO_SET_OUT_M
-                };
+            let clear = clear_m > self.clear_to_go_m();
             let goes = to_go && ready && clear;
-            self.walks_upwind = goes || self.walk_m_s > 0.0;
+            self.walks = goes || self.walk_m_s > 0.0;
             if goes || self.walk_m_s == 0.0 {
                 let carry = if goes { dt } else { -dt };
                 self.carried = (self.carried + carry / PICK_UP_BOX_S).clamp(0.0, 1.0);
@@ -755,6 +803,103 @@ impl World {
         self.place_box(turn);
     }
 
+    /// Walks the balloon to where the person was asked to go, or that way, once it is `ready`.
+    fn walk_as_asked(&mut self, controls: &Controls, ready: bool, dt: f64) {
+        let here = self.place.unwrap_or_else(|| {
+            let hand = self.cord_hand();
+            DVec3::new(hand.x, hand.y, 0.0)
+        });
+        if self.place.is_none() {
+            let along = DVec3::Z.cross(self.upwind);
+            self.velocity = self.upwind * self.walk_m_s + along * self.turn_m_s;
+        }
+        self.place = Some(here);
+        let (way, far_m) = way(controls.steer, here).unwrap_or_default();
+        let to_go = way != DVec3::ZERO && far_m > THERE_M;
+        let wind = wind_at(controls, self.balloon_centre().z);
+        let clear_m = self.lowest_film_m();
+        // Going with the wind lets the balloon rise.
+        let with_wind = wind.dot(way) > 0.5 * wind.length().max(0.2);
+        let clear = with_wind || clear_m > self.clear_to_go_m();
+        let goes = to_go && ready && clear;
+        let moves = self.velocity != DVec3::ZERO;
+        self.walks = to_go || moves;
+        if goes || !moves {
+            let carry = if goes { dt } else { -dt };
+            self.carried = (self.carried + carry / PICK_UP_BOX_S).clamp(0.0, 1.0);
+        }
+        let wanted = if goes && self.carried == 1.0 {
+            let pace = (clear_m - CLEAR_TO_WALK_M) / (CLEAR_TO_WALK_FAST_M - CLEAR_TO_WALK_M);
+            let pace = if with_wind { 1.0 } else { pace };
+            let more_m_s = WALK_UPWIND_M_S.max(WIND_WHILE_WALKED_M_S - wind.length());
+            let fast = walking_speed_m_s(wind, way, pace.clamp(SLOWEST_PACE, 1.0) * more_m_s);
+            way * fast.min((2.0 * GENTLY_M_S2 * far_m).sqrt())
+        } else {
+            DVec3::ZERO
+        };
+        let change = wanted - self.velocity;
+        let speeds_up = wanted.length() > self.velocity.length();
+        let most = if speeds_up && !with_wind {
+            SET_OFF_M_S2
+        } else if goes {
+            GENTLY_M_S2
+        } else {
+            SLOW_DOWN_M_S2
+        };
+        self.velocity += change.clamp_length_max(most * dt);
+        let next = here + self.velocity * dt;
+        let there = field::walkable(next);
+        if there != next {
+            self.velocity = DVec3::ZERO;
+        }
+        self.place = Some(there);
+    }
+
+    /// How high the lowest film has to be to walk the balloon, other than with the wind.
+    fn clear_to_go_m(&self) -> f64 {
+        if self.carried > 0.0 {
+            CLEAR_TO_WALK_M
+        } else if self.place.is_some() {
+            CLEAR_WHEN_ASKED_M
+        } else {
+            CLEAR_TO_SET_OUT_M
+        }
+    }
+
+    /// Whether the person was asked to go somewhere, but has to wait for the balloon to rise first.
+    pub fn too_low_to_walk(&self) -> bool {
+        self.phase == Phase::Heating
+            && self.place.is_some()
+            && self.walks
+            && self.carried == 0.0
+            && self.velocity == DVec3::ZERO
+    }
+
+    /// What the person was asked since the launch walk began.
+    fn asked_at_launch(&self, controls: &Controls) -> Steer {
+        match controls.steer {
+            Steer::Way(DVec2::ZERO) => Steer::Unasked,
+            Steer::Way(_) => controls.steer,
+            steer if steer == self.asked_before => Steer::Unasked,
+            steer => steer,
+        }
+    }
+
+    /// Where the person was asked to go, until they are there.
+    pub fn going_to(&self, controls: &Controls) -> Option<DVec3> {
+        let steer = match self.phase {
+            Phase::Launching => self.asked_at_launch(controls),
+            Phase::Released | Phase::Finished => return None,
+            _ => controls.steer,
+        };
+        let Steer::To(place) = steer else {
+            return None;
+        };
+        let place = field::launch_place(place);
+        let hand = self.cord_hand();
+        (hand.truncate().distance(place.truncate()) > 0.3).then_some(place)
+    }
+
     /// Walks with the wind until the balloon is overhead, and then lets the cord out until it pulls on
     /// the box. Stands still while there is not enough lift.
     fn walk_along(&mut self, controls: &Controls, dt: f64) {
@@ -763,6 +908,7 @@ impl World {
         let cord = self.pos[TETHER_START] - self.cord_hand();
         let carries_box = self.box_pull_n > self.params.payload_mass_kg * GRAVITY_M_S2;
         let wind = wind_at(controls, self.balloon_centre().z);
+        self.launch.steer = self.asked_at_launch(controls);
         self.launch.step(wind, cord, goes, carries_box, dt);
         self.cord_m = self.launch.cord_m(self.cord_m, &self.params, dt);
         self.place_box(DQuat::IDENTITY);
@@ -923,13 +1069,18 @@ impl World {
             line_m: Self::line_m(p),
         };
         if self.phase == Phase::Launching {
-            start.walk = Some(self.launch);
+            start.walk = Some(LaunchWalk {
+                steer: self.asked_at_launch(controls),
+                ..self.launch
+            });
         } else if held {
             let upwind = -wind_at(controls, WIND_REFERENCE_HEIGHT_M).normalize_or(-self.upwind);
-            let stand = |start: &mut forecast::Start, walked_m: f64| {
-                let hand = self.tarp_middle()
-                    + upwind * (MOUTH_FROM_MIDDLE_M + CORD_HAND_UPWIND_M + walked_m);
-                let spot = DVec3::new(hand.x, hand.y, 0.0);
+            let from_tarp = |walked_m: f64| {
+                let hand_m = MOUTH_FROM_MIDDLE_M + CORD_HAND_UPWIND_M + walked_m;
+                let hand = self.tarp_middle() + upwind * hand_m;
+                DVec3::new(hand.x, hand.y, 0.0)
+            };
+            let stand = |start: &mut forecast::Start, spot: DVec3| {
                 start.walk = Some(LaunchWalk {
                     spot,
                     ..LaunchWalk::default()
@@ -938,10 +1089,32 @@ impl World {
                 start.lean();
             };
             start.cord_m = p.launch_cord_m;
-            stand(&mut start, self.walked_m);
+            let here = self.place.unwrap_or(from_tarp(self.walked_m));
+            stand(&mut start, here);
             let room_m = room_for_launch_m(controls);
-            if room_m > self.walked_m && !start.too_low_to_walk() {
-                stand(&mut start, room_m);
+            let goal = match controls.steer {
+                Steer::To(place) => Some(field::launch_place(place)),
+                Steer::Unasked if self.place.is_none() && room_m > self.walked_m => {
+                    Some(from_tarp(room_m))
+                }
+                _ => None,
+            };
+            if matches!(controls.steer, Steer::To(_)) {
+                // They wait with that until the balloon has enough lift to rise off the grass.
+                while start.too_low_to_walk() && start.lift_kg < 0.97 * coming_kg {
+                    start.lift_kg += 0.1;
+                    start.warm_m3 = (warm_kg + start.lift_kg) / self.outside_density();
+                    start.lean();
+                }
+            }
+            if let Some(goal) = goal
+                && (!start.too_low_to_walk() || (goal - here).dot(upwind) < 0.0)
+            {
+                stand(&mut start, goal);
+            } else {
+                start.lift_kg = lift_kg;
+                start.warm_m3 = warm_m3;
+                stand(&mut start, here);
             }
         }
         Some(forecast::forecast(&start))
@@ -1081,6 +1254,9 @@ impl World {
     }
 
     fn advance_phase(&mut self, controls: &Controls, dt: f64) {
+        if self.phase != Phase::Launching {
+            self.asked_before = controls.steer;
+        }
         match self.phase {
             Phase::Filling => {
                 let enough = self.params.cold_fill_fraction * self.envelope.full_volume_m3;
@@ -1102,8 +1278,8 @@ impl World {
                 }
             }
             Phase::Heating => {
-                let enough = self.lift_kg() > self.weight_kg() + self.params.release_spare_kg
-                    && !self.walks_upwind;
+                let enough =
+                    self.lift_kg() > self.weight_kg() + self.params.release_spare_kg && !self.walks;
                 self.ready_time_s = if enough { self.ready_time_s + dt } else { 0.0 };
                 if controls.auto_release && self.ready_time_s >= RELEASE_DELAY_S {
                     self.enter(Phase::Launching);
@@ -1569,6 +1745,7 @@ mod tests {
             wind_heading_rad: 0.0,
             sunlight_w_m2: 0.0,
             auto_release: false,
+            steer: Steer::Unasked,
         }
     }
 
@@ -1897,6 +2074,7 @@ mod tests {
             wind_heading_rad,
             sunlight_w_m2: 1000.0,
             auto_release: true,
+            steer: Steer::Unasked,
         };
         let params = Params {
             obstacles,
@@ -1972,6 +2150,102 @@ mod tests {
             assert!(world.time_s < 500.0, "never let go");
         }
         assert!(furthest.x <= field::WALK_HALF_M[0], "{furthest}");
+    }
+
+    fn asked(wind_speed_m_s: f64, steer: Steer) -> Controls {
+        Controls {
+            wind_speed_m_s,
+            sunlight_w_m2: 1000.0,
+            auto_release: true,
+            steer,
+            ..calm()
+        }
+    }
+
+    #[test]
+    fn the_person_goes_where_they_are_asked_to_and_then_launches() {
+        std::thread::scope(|s| {
+            for (wind, to) in [
+                (0.0, DVec2::new(5.0, 8.0)),
+                (1.0, DVec2::new(-15.0, 5.0)),
+                (1.0, DVec2::new(20.0, -3.0)),
+                (2.0, DVec2::new(-9.0, -4.0)),
+            ] {
+                s.spawn(move || {
+                    let controls = asked(wind, Steer::To(to));
+                    let mut world = ready(Params::assumed_launch(), &controls, 14.0);
+                    let early = world.forecast(&controls).expect("warm enough");
+                    let mut lowest_m = f64::INFINITY;
+                    while world.phase == Phase::Heating {
+                        world.step(&controls);
+                        if world.box_carried() {
+                            lowest_m = lowest_m.min(world.lowest_film_m());
+                        }
+                        assert!(world.time_s < 800.0, "never there in {wind} m/s");
+                    }
+                    println!(
+                        "wind {wind} to {to}: {:.0} s, film {lowest_m:.2} m up",
+                        world.time_s
+                    );
+                    let hand = world.cord_hand().truncate();
+                    assert!(hand.distance(to) < 0.1, "launches from {hand}, not {to}");
+                    assert!(lowest_m > 0.3, "film {lowest_m} m up in {wind} m/s");
+                    let from = early.path[0].truncate();
+                    assert!(from.distance(to) < 1.0, "forecast from {from}, not {to}");
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn the_person_stops_when_asked_to() {
+        let mut world = ready(Params::assumed_launch(), &asked(1.0, Steer::Unasked), 12.0);
+        let north = asked(1.0, Steer::Way(DVec2::Y));
+        run_at(&mut world, &north, 12.0, 40.0);
+        let stop = asked(1.0, Steer::Way(DVec2::ZERO));
+        run_at(&mut world, &stop, 12.0, 15.0);
+        let hand = world.cord_hand();
+        assert!(hand.y > 3.0, "only got to {hand}");
+        run_at(&mut world, &stop, 12.0, 5.0);
+        assert_eq!(hand, world.cord_hand());
+        assert!(!world.box_carried());
+    }
+
+    #[test]
+    fn in_strong_wind_the_balloon_is_not_dragged_upwind() {
+        let controls = asked(4.0, Steer::To(DVec2::new(-30.0, 0.0)));
+        let mut world = ready(Params::assumed_launch(), &controls, 14.0);
+        let from = world.cord_hand();
+        run(&mut world, &controls, 60.0);
+        assert_eq!(from, world.cord_hand());
+        assert!(world.too_low_to_walk() && world.phase == Phase::Heating);
+        // The launch is still possible, from there.
+        let forecast = world.forecast(&controls).expect("warm enough");
+        assert!(forecast.path[0].distance(from) < 2.0);
+        world.launch();
+        assert!(world.phase == Phase::Launching);
+    }
+
+    #[test]
+    fn at_the_launch_the_person_runs_with_the_wind_or_where_they_are_asked_to() {
+        let end = |later: Option<Steer>| {
+            let here = Steer::To(DVec2::new(-1.0, 0.0));
+            let mut controls = asked(1.5, here);
+            let mut world = ready(Params::assumed_launch(), &controls, 14.0);
+            while world.phase != Phase::Released {
+                if world.phase == Phase::Launching && world.box_carried() {
+                    controls.steer = later.unwrap_or(here);
+                }
+                world.step(&controls);
+                assert!(world.time_s < 500.0, "never let go");
+            }
+            world.launch.spot
+        };
+        // The place they were asked to launch from no longer holds them back.
+        let with_wind = end(None);
+        assert!(with_wind.x > 3.0 && with_wind.y.abs() < 1.0, "{with_wind}");
+        let aside = end(Some(Steer::Way(DVec2::new(1.0, 1.0))));
+        assert!(aside.y > 2.0, "{aside}");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Compares a launch with different numbers of motion steps per frame.
-use sunrise_sim::{Controls, Params, Phase, World};
+use sunrise_sim::{Controls, Params, Phase, Steer, World};
 
 fn main() {
     // Strong sun and a light payload, so it lifts off soon.
@@ -8,6 +8,7 @@ fn main() {
         wind_heading_rad: 0.0,
         sunlight_w_m2: 1400.0,
         auto_release: true,
+        steer: Steer::Unasked,
     };
     let counts = [10usize, 20, 40, 80];
     let logs: Vec<Vec<String>> = std::thread::scope(|s| {

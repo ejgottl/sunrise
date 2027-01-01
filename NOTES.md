@@ -23,6 +23,8 @@ turns them off, which leaves an open, grassy field.
 - Wind speed
 - Wind direction
 - Amount of sunlight falling on the balloon
+- Where Ray walks with the balloon: a click on the grass, or the arrow keys
+- When to launch
 
 ## The real balloon
 
@@ -164,7 +166,8 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
 - Break the line to the box when it is pulled too hard.
 - A control for the height of the field. It is fixed at 1,600 m, where the air is thinner and lifts
   about 17 % less than at sea level.
-- Steering Ray, and choosing where to launch from, as the builder described. Next.
+- Choosing where the tarp lies. In more than about 2 m/s the balloon is hard to walk upwind, so it
+  would help to fill it at the upwind end of the field.
 - The end of the flight, when the balloon is cut down. As the builder describes it, the main line between
   the parachute and the envelope lets go. A second line, fixed to the very top of the envelope, then
   catches it, so that it turns upside down and the air drains out. That line runs down inside the
@@ -234,6 +237,16 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
 - Trees, light poles, goals and the power line are rods with round ends, in `field.rs`. The launch ends
   as soon as the film, the line or the box comes within 0.3 m of one. The launch cord can touch them.
   They do not change the wind, and their shade does not cool the balloon.
+- Asked to go somewhere, Ray sets out once the balloon carries itself and its film is 1.7 m off the
+  grass, and takes the box along. The pace leaves at most 0.25 m/s more wind on the balloon than
+  there is, or 0.6 m/s in all, and is never above 1 m/s. So it is slow against the wind and quick with
+  it. With the wind Ray can always go, because the balloon rises then. The launch waits until Ray is there.
+- In 2 m/s the film is too low for that until the balloon pulls with about 3.6 kg, some 9 minutes
+  after the start. In 3 m/s it never gets there, which fits the builder's "not feasible at higher wind
+  speeds".
+- At the launch Ray runs with the wind, wherever the last request was. Asked again during
+  the run, Ray goes that way instead, at 1.3 to 2.5 m/s.
+- Ray can be sent anywhere on the field in front of the goals.
 - Ray stays on the field, and lets the cord out on reaching its edge.
 - The predicted path comes from a much simpler model in `forecast.rs`: one heavy lump of air with the
   drag of a sphere, and a box on a line below it. Ray walks by the same rules in both. It takes about
@@ -266,6 +279,10 @@ At 2 m/s it is a close thing whether the balloon gets over Ray's head, and that 
 In one launch the balloon bounced on the cord as it was let go, and the box went 83 m before it was 9 m
 up, when the prediction had said 58 m, and 70 m as it was let go. So the path turns orange when it
 passes anything by less than 8 m.
+
+Walking upwind first makes room. In 2 m/s from the west, a launch from the tarp is caught on the
+goal. After walking to 25 m west of the middle it clears the trees by about 20 m, and lifts off after
+10:50. The prediction made while the balloon was being filled said 6 m, so it is careful in this case.
 
 The time until lift-off was compared with what the builder said, about 15 minutes with sunny skies
 and no wind, and not standing up under heavy cloud:

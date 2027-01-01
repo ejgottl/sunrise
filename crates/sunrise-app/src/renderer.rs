@@ -7,7 +7,7 @@ use crate::scenery;
 use crate::shapes::{FLOATS_PER_VERTEX, Shapes};
 use eframe::wgpu;
 use glam::{
-    Vec3,
+    Mat4, Vec3,
     camera::rh::{proj::directx as projection, view as camera_view},
 };
 
@@ -59,6 +59,25 @@ impl View {
         } else {
             Vec3::Z
         }
+    }
+
+    fn view_proj(&self, aspect: f32) -> Mat4 {
+        // Keep at least this much in view sideways too, for tall phone screens.
+        let fov_y = if aspect < 1.0 {
+            2.0 * ((22.5f32.to_radians()).tan() / aspect).atan()
+        } else {
+            45f32.to_radians()
+        };
+        projection::perspective(fov_y, aspect, 0.05, 6000.0)
+            * camera_view::look_at_mat4(self.eye, self.look_at, self.up())
+    }
+
+    /// What is seen at a place in the picture, from -1 to 1 rightwards and upwards: a direction from the
+    /// eye.
+    pub fn towards(&self, right: f32, up: f32, aspect: f32) -> Vec3 {
+        let there = self.view_proj(aspect).inverse();
+        let there = there.project_point3(Vec3::new(right, up, 0.5));
+        (there - self.eye).normalize_or(Vec3::X)
     }
 }
 
@@ -565,14 +584,7 @@ impl Renderer {
         self.upload(device, queue, shapes);
 
         let aspect = size[0] as f32 / size[1] as f32;
-        // Keep at least this much in view sideways too, for tall phone screens.
-        let fov_y = if aspect < 1.0 {
-            2.0 * ((22.5f32.to_radians()).tan() / aspect).atan()
-        } else {
-            45f32.to_radians()
-        };
-        let view_proj = projection::perspective(fov_y, aspect, 0.05, 6000.0)
-            * camera_view::look_at_mat4(view.eye, view.look_at, view.up());
+        let view_proj = view.view_proj(aspect);
         let r = view.shadow_radius;
         let sun_up = if view.towards_sun.z > 0.99 {
             Vec3::Y

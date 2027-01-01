@@ -7,9 +7,10 @@ use crate::stage::{Camera, Stage};
 use crate::timeline::{Inputs, Timeline};
 use eframe::egui::{self, Color32, RichText};
 use eframe::{egui_wgpu, wgpu};
+use glam::DVec2;
 use std::sync::{Arc, Mutex};
 use sunrise_sim::{
-    Controls, FRAME_DT_S, Params, Phase, Readout, World, field::Kind, forecast::Forecast,
+    Controls, FRAME_DT_S, Params, Phase, Readout, Steer, World, field::Kind, forecast::Forecast,
     world::FINISH_HEIGHT_M,
 };
 
@@ -39,6 +40,8 @@ pub struct App {
     playing: bool,
     /// The timeline is being dragged.
     scrubbing: bool,
+    /// Ray is being walked with the keys.
+    keys_held: bool,
     pace: Pace,
     show_controls: Option<bool>,
     show_path: bool,
@@ -226,6 +229,7 @@ impl App {
                 wind_heading_rad: heading_rad(wind_from_deg),
                 sunlight_w_m2: 1000.0,
                 auto_release: true,
+                steer: Steer::Unasked,
             },
             wind_from_deg,
         };
@@ -241,6 +245,7 @@ impl App {
             speed: 1.0,
             playing: true,
             scrubbing: false,
+            keys_held: false,
             pace: Pace::default(),
             show_controls: None,
             show_path: true,
@@ -254,6 +259,7 @@ impl App {
     }
 
     fn restart(&mut self) {
+        self.inputs.controls.steer = Steer::Unasked;
         self.path_for = None;
         let camera = self.stage.camera;
         self.stage = Stage::new(self.next.clone(), &self.inputs.controls, camera);
@@ -449,6 +455,13 @@ impl App {
             self.timeline.change(self.inputs, true);
             self.playing = true;
         }
+        let filling = matches!(r.phase, Phase::Filling | Phase::Standing);
+        let asked = self.stage.world.going_to(&self.inputs.controls).is_some();
+        ui.label(if filling && asked {
+            "Ray will walk to the ring once the balloon stands by itself."
+        } else {
+            "Click the grass to send Ray there with the balloon, or hold the arrow keys."
+        });
         ui.checkbox(&mut self.show_path, "Show the predicted path");
         let text = self.prediction();
         // Always room for two lines, so that what is below stays where it is.
@@ -644,7 +657,18 @@ impl App {
                 let now = r.air_inside_k - self.stage.world.params().air_temperature_k;
                 let coming = self.stage.world.warmth_coming(&self.inputs.controls);
                 let needed = self.stage.world.warmth_needed_now();
+                let too_low = self.stage.world.too_low_to_walk();
+                let windy = self.inputs.controls.wind_speed_m_s > 2.5;
                 let text = match needed {
+                    Some(needed) if too_low && coming >= needed && windy => {
+                        "Ray can't walk the balloon that way. In this much wind, its film would drag over the grass. Walk with the wind instead, or press “Launch now” once there is enough lift.".to_owned()
+                    }
+                    Some(needed) if too_low && coming >= needed => {
+                        "Ray waits for the balloon to rise before walking it there, or its film would drag over the grass. It rises as it warms.".to_owned()
+                    }
+                    _ if self.stage.world.box_carried() && self.inputs.controls.steer != Steer::Unasked => {
+                        "Ray walks the balloon where you asked, slowly, so that the wind doesn't push it down to the grass.".to_owned()
+                    }
                     _ if self.stage.world.box_carried() => {
                         "The balloon stands by itself. Ray walks it upwind, to have room to go along with it at the launch.".to_owned()
                     }
@@ -678,7 +702,7 @@ impl App {
             ),
             Phase::Launching => (
                 "4. Launch",
-                "Ray moves with the wind, so the balloon feels less of it and rises overhead. Then Ray lets the cord out, to see that it pulls on the box.".to_owned(),
+                "Ray moves with the wind, so the balloon feels less of it and rises overhead. Then Ray lets the cord out, to see that it pulls on the box. You can still steer.".to_owned(),
             ),
             Phase::Released if r.box_height_m < 0.2 && r.lift_kg < r.weight_kg => (
                 "4. Let go",
@@ -691,9 +715,9 @@ impl App {
             Phase::Finished if let Some(hit) = self.stage.world.hit() => {
                 let what = match hit.kind {
                     Kind::PowerLine => "The balloon is caught in the power line. Keep well away, and call the power company. Press “Start again” for another try.",
-                    Kind::Tree => "The balloon is caught in a tree. More lift, less wind or more room would have helped. Press “Start again” for another try.",
-                    Kind::LightPole => "The balloon is caught on a light pole. More lift, less wind or more room would have helped. Press “Start again” for another try.",
-                    Kind::Goal => "The balloon is caught on a goal. More lift or less wind would have helped. Press “Start again” for another try.",
+                    Kind::Tree => "The balloon is caught in a tree. More lift, less wind or a start further upwind would have helped. Press “Start again” for another try.",
+                    Kind::LightPole => "The balloon is caught on a light pole. More lift, less wind or a start further upwind would have helped. Press “Start again” for another try.",
+                    Kind::Goal => "The balloon is caught on a goal. More lift, less wind or a start further upwind would have helped. Press “Start again” for another try.",
                 };
                 ("Caught!", what.to_owned())
             }
@@ -706,8 +730,39 @@ impl App {
         }
     }
 
+    /// Notes where Ray was asked to go.
+    fn steer(&mut self, steer: Steer) {
+        if self.inputs.controls.steer != steer {
+            self.inputs.controls.steer = steer;
+            self.timeline.change(self.inputs, false);
+        }
+    }
+
+    /// Walks Ray while arrow keys are held, and stops when they are let go. Only then, so that playing
+    /// the launch again is left alone.
+    fn steer_with_keys(&mut self, ui: &egui::Ui) {
+        use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+        let phase = self.stage.world.readout().phase;
+        let can = matches!(phase, Phase::Heating | Phase::Launching)
+            && !self.scrubbing
+            && ui.memory(|m| m.focused().is_none());
+        let way = ui.input(|i| {
+            let held = |key| f64::from(u8::from(can && i.key_down(key)));
+            self.stage.over_grass(
+                held(ArrowRight) - held(ArrowLeft),
+                held(ArrowUp) - held(ArrowDown),
+            )
+        });
+        let held = way != DVec2::ZERO;
+        if held || self.keys_held && can {
+            self.steer(Steer::Way(way));
+        }
+        self.keys_held = held;
+    }
+
     fn field(&mut self, ui: &mut egui::Ui) {
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::drag());
+        let sense = egui::Sense::click_and_drag();
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), sense);
         // Along the bottom, like a video player's.
         let bar = egui::Rect::from_min_max(
             egui::pos2(rect.left() + 12.0, rect.bottom() - 50.0),
@@ -728,6 +783,7 @@ impl App {
             camera.distance_m = (camera.distance_m * zoom).clamp(2.0, 60.0);
         }
 
+        self.steer_with_keys(ui);
         self.predict();
         let size = picture_size(rect.size() * ui.ctx().pixels_per_point());
         let view = self.stage.draw(
@@ -743,6 +799,19 @@ impl App {
                 size,
             },
         ));
+        let clicked = response
+            .interact_pointer_pos()
+            .filter(|p| response.clicked() && self.stage.world.on_cord() && !bar.contains(*p));
+        if let Some(p) = clicked {
+            let (right, up) = (
+                2.0 * (p.x - rect.left()) / rect.width() - 1.0,
+                1.0 - 2.0 * (p.y - rect.top()) / rect.height(),
+            );
+            let grass = self.stage.grass_at(&view, right, up, rect.aspect_ratio());
+            if let Some(place) = grass {
+                self.steer(Steer::To(place));
+            }
+        }
 
         let controls_shown = self.show_controls.unwrap_or(true);
         if rect.width() < STORY_MIN_WIDTH && (controls_shown || rect.width() < 100.0) {

@@ -39,6 +39,7 @@ const POLE: Vec4 = Vec4::new(0.6, 0.6, 0.62, 0.3);
 pub const LEAVES: f32 = -1.0;
 pub const WIRE: f32 = -2.0;
 const GLOWS: f32 = -3.0;
+const GOAL: Vec4 = Vec4::new(1.0, 1.0, 1.0, GLOWS);
 const PATH_CLEAR: Vec4 = Vec4::new(0.10, 0.85, 0.25, GLOWS);
 const PATH_CLOSE: Vec4 = Vec4::new(1.0, 0.55, 0.02, GLOWS);
 const PATH_HITS: Vec4 = Vec4::new(1.0, 0.10, 0.04, GLOWS);
@@ -173,6 +174,21 @@ impl Shapes {
 
     /// Dashes along where the box will go. Green if it stays clear of everything, orange if only just, and
     /// otherwise red up to a ball where it gets caught. Comes last. `eye` is the camera.
+    /// A ring on the grass, where the person was asked to go.
+    pub fn goal(&mut self, place: DVec3, eye: DVec3) {
+        let thick = (place.distance(eye) * 0.0022).max(0.035) as f32;
+        for radius_m in [0.15, 0.6] {
+            let ring: Vec<_> = (0..=24)
+                .map(|i| {
+                    let (s, c) = (std::f64::consts::TAU * f64::from(i) / 24.0).sin_cos();
+                    let p = place + DVec3::new(radius_m * c, radius_m * s, 0.06);
+                    (self.local(p), thick)
+                })
+                .collect();
+            self.tube(&ring, 6, |_| GOAL);
+        }
+    }
+
     pub fn path(&mut self, forecast: &Forecast, eye: DVec3) {
         self.path_start = self.indices.len() as u32;
         let color = if forecast.hit.is_some() {

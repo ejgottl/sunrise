@@ -1,7 +1,7 @@
 //! Prints a whole launch as a table:
 //! `cargo run --release -p sunrise-sim --example launch_log -- [wind m/s] [sunlight W/m2] [diameter m] [payload kg] [stop after s] [light passed by the film] [spare lift kg]`
 
-use sunrise_sim::{Controls, Params, Phase, World};
+use sunrise_sim::{Controls, Params, Phase, Steer, World};
 
 fn main() {
     let args: Vec<f64> = std::env::args()
@@ -14,6 +14,7 @@ fn main() {
         wind_heading_rad: 0.0,
         sunlight_w_m2: 900.0,
         auto_release: true,
+        steer: Steer::Unasked,
     };
     let mut stop_after_s = 900.0;
     for (i, &v) in args.iter().enumerate() {

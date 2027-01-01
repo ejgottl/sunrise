@@ -11,7 +11,7 @@ use sunrise_app::{
     shapes::Shapes,
     stage::{Camera, Stage},
 };
-use sunrise_sim::{Controls, Params, Phase};
+use sunrise_sim::{Controls, Params, Phase, Steer};
 
 const SIZE: [u32; 2] = [2560, 1440]; // a multiple of 256 bytes per row
 
@@ -54,6 +54,14 @@ fn main() {
         wind_heading_rad: 0.0,
         sunlight_w_m2: 1000.0,
         auto_release: true,
+        steer: match std::env::var("WALK") {
+            Ok(text) => {
+                let (east, north) = text.split_once(',').expect("WALK needs two numbers");
+                let number = |a: &str| a.parse().expect("WALK needs two numbers");
+                Steer::To(glam::DVec2::new(number(east), number(north)))
+            }
+            Err(_) => Steer::Unasked,
+        },
     };
     let mut camera = Camera::default();
     if let Ok(text) = std::env::var("CAMERA") {

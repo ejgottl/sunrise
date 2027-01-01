@@ -1,5 +1,7 @@
 //! Every number that affects the result of a launch, in one place.
 
+use glam::DVec2;
+
 /// The builder's hoop is 48 inches across.
 const HOOP_DIAMETER_M: f64 = 1.2192;
 
@@ -60,6 +62,18 @@ pub struct Params {
     pub substeps: usize,
 }
 
+/// Where the person goes with the balloon.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Steer {
+    /// Wherever they think best.
+    #[default]
+    Unasked,
+    /// To this place on the field, east and north of the middle.
+    To(DVec2),
+    /// This way, or nowhere if it is zero.
+    Way(DVec2),
+}
+
 /// Can be changed at any moment.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Controls {
@@ -72,6 +86,7 @@ pub struct Controls {
     pub sunlight_w_m2: f64,
     /// Let go automatically when there is enough lift. Otherwise wait for `World::release`.
     pub auto_release: bool,
+    pub steer: Steer,
 }
 
 impl Params {
