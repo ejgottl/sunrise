@@ -25,6 +25,8 @@ struct Change {
 
 pub struct Timeline {
     moments: Vec<(u64, Stage)>,
+    /// Where the launch was left when going back, to be able to return to exactly there.
+    left_at: Option<(u64, Stage)>,
     apart: u64,
     changes: Vec<Change>,
     now: u64,
@@ -35,6 +37,7 @@ impl Timeline {
     pub fn new(stage: &Stage, inputs: Inputs) -> Self {
         Self {
             moments: vec![(0, stage.clone())],
+            left_at: None,
             apart: APART,
             changes: vec![Change {
                 step: 0,
@@ -70,6 +73,7 @@ impl Timeline {
         self.now += 1;
         if self.now > self.end {
             self.end = self.now;
+            self.left_at = None;
             if self.now.is_multiple_of(self.apart) {
                 self.keep(stage);
             }
@@ -82,7 +86,13 @@ impl Timeline {
         let before = self.changes.iter().find(|c| c.step == self.now);
         let let_go = let_go || !replaying && before.is_some_and(|c| c.let_go);
         self.changes.retain(|c| c.step < self.now);
+        if self.left_at.as_ref().is_some_and(|m| m.0 > self.now) {
+            self.left_at = None;
+        }
         self.moments.retain(|m| m.0 <= self.now);
+        if self.moments.len() == 1 {
+            self.apart = APART; // a new launch, as good as
+        }
         self.end = self.now;
         self.changes.push(Change {
             step: self.now,
@@ -93,12 +103,13 @@ impl Timeline {
 
     /// Goes to the kept moment nearest to a step. The camera stays as it is.
     pub fn go_to(&mut self, step: u64, stage: &mut Stage, inputs: &mut Inputs) {
-        if self.now == self.end && self.moments.last().is_none_or(|m| m.0 != self.now) {
-            self.keep(stage); // to be able to come back to exactly here
+        if self.now == self.end {
+            self.left_at = Some((self.now, stage.clone()));
         }
         let (at, kept) = self
             .moments
             .iter()
+            .chain(&self.left_at)
             .min_by_key(|m| m.0.abs_diff(step))
             .expect("the start is always kept");
         let camera = stage.camera;
@@ -117,11 +128,7 @@ impl Timeline {
         self.moments.push((self.now, stage.clone()));
         if self.moments.len() > MOST {
             self.apart *= 2;
-            let mut i = 0;
-            self.moments.retain(|_| {
-                i += 1;
-                i % 2 == 1
-            });
+            self.moments.retain(|m| m.0.is_multiple_of(self.apart));
         }
     }
 }
@@ -195,14 +202,27 @@ mod tests {
 
     #[test]
     fn a_long_launch_does_not_fill_the_memory() {
-        let (stage, _, mut timeline) = start();
-        for step in 1..=1000 {
+        let (mut stage, mut inputs, mut timeline) = start();
+        // Going back from an odd moment must not upset the others.
+        play(310, &mut stage, &mut inputs, &mut timeline);
+        timeline.go_to(0, &mut stage, &mut inputs);
+        timeline.go_to(310, &mut stage, &mut inputs);
+        assert_eq!(timeline.now(), 310);
+        for step in 2..=1000 {
             timeline.now = step * APART;
+            timeline.end = timeline.now;
             if timeline.now.is_multiple_of(timeline.apart) {
                 timeline.keep(&stage);
             }
         }
-        assert!(timeline.moments.len() <= MOST);
-        assert!(timeline.moments.iter().all(|m| m.0 % timeline.apart == 0));
+        let steps: Vec<u64> = timeline.moments.iter().map(|m| m.0).collect();
+        assert!(steps.len() <= MOST && timeline.apart > APART);
+        assert!(steps.windows(2).all(|w| w[1] - w[0] == timeline.apart));
+
+        // Back at the start with other weather, it is a new launch.
+        timeline.go_to(0, &mut stage, &mut inputs);
+        inputs.controls.wind_speed_m_s = 3.0;
+        timeline.change(inputs, false);
+        assert_eq!((timeline.moments.len(), timeline.apart), (1, APART));
     }
 }

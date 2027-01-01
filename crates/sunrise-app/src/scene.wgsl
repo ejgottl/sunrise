@@ -241,7 +241,12 @@ fn fs_film(sheet: SolidOut) -> @location(0) vec4<f32> {
     let det = dot(dx, rx);
     let slope = sign(det) * (dpdx(height) * rx + dpdy(height) * ry);
     var in = sheet;
-    in.normal = normalize(abs(det) * n0 - slope);
+    // Seen exactly edge-on, there is no slope to work out.
+    let tilted = abs(det) * n0 - slope;
+    in.normal = n0;
+    if dot(tilted, tilted) > 1e-30 {
+        in.normal = normalize(tilted);
+    }
     in.color = vec4(FILM_COLOR, sheet.color.a);
     let n = facing(in);
     let view = normalize(g.eye.xyz - in.world);
@@ -260,7 +265,7 @@ fn surface(in: SolidOut, shade: f32, through: f32) -> vec4<f32> {
     var c = lit(in.color.rgb, n, in.world, shade);
     c += in.color.rgb * vec3(1.0, 0.94, 0.82) * 2.3 * g.sun.w * through;
     let gloss = in.color.a;
-    let fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(n, view), 0.0), 5.0);
+    let fresnel = 0.04 + 0.96 * pow(1.0 - clamp(dot(n, view), 0.0, 1.0), 5.0);
     let mirror = reflect(-view, n);
     let ground = vec3(0.12, 0.17, 0.06) * (0.5 + g.sun.w);
     let around = mix(ground, sky_color(mirror), smoothstep(-0.15, 0.15, mirror.z));

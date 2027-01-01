@@ -14,6 +14,10 @@ use sunrise_sim::{Controls, FRAME_DT_S, Params, Phase, Readout, World, world::FI
 const PHYSICS_BUDGET_S: f64 = 0.014;
 const MPH_PER_M_S: f64 = 2.236_936;
 const STORY_HEIGHT: f32 = 78.0;
+/// Below this width, the picture is shown without words or a timeline over it.
+const STORY_MIN_WIDTH: f32 = 240.0;
+/// Widest and highest picture to draw, in pixels. Larger screens get it enlarged.
+const MOST_PIXELS: f32 = 4096.0;
 const MAX_WIND_M_S: f64 = 8.0;
 /// Narrower than this, the controls start out hidden.
 const NARROW: f32 = 700.0;
@@ -87,6 +91,12 @@ fn now_s() -> f64 {
 fn now_s() -> f64 {
     let window = eframe::web_sys::window().expect("runs in a browser window");
     window.performance().expect("browser has a clock").now() / 1000.0
+}
+
+/// Size of the picture to draw for an area of the screen, both in pixels. Keeps its shape.
+fn picture_size(area: egui::Vec2) -> [u32; 2] {
+    let shrink = (MOST_PIXELS / area.max_elem().max(1.0)).min(1.0);
+    [area.x, area.y].map(|v| (v * shrink).round().max(1.0) as u32)
 }
 
 /// Compass direction the wind comes from, as a heading it blows towards. North is +Y.
@@ -185,6 +195,8 @@ impl App {
             .wgpu_render_state
             .as_ref()
             .expect("needs the wgpu renderer");
+        #[cfg(target_arch = "wasm32")]
+        crate::web::tell_when_graphics_stop(&gpu.device);
         cc.egui_ctx.set_theme(egui::Theme::Dark);
         cc.egui_ctx.all_styles_mut(|s| {
             s.spacing.slider_width = 150.0;
@@ -230,8 +242,13 @@ impl App {
     }
 
     fn advance(&mut self, ctx: &egui::Context) {
-        if !self.playing || self.scrubbing {
+        #[cfg(target_arch = "wasm32")]
+        if crate::web::stopped() {
             return;
+        }
+        let over = self.stage.world.readout().phase == Phase::Finished;
+        if !self.playing || self.scrubbing || over {
+            return; // nothing moves, so there is no need to draw it again and again
         }
         let elapsed_s = f64::from(ctx.input(|i| i.unstable_dt));
         let steps = self.pace.steps(elapsed_s, self.speed);
@@ -288,7 +305,16 @@ impl App {
 
     fn show_panel(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
-        ui.heading("Solar balloon launch");
+        ui.horizontal(|ui| {
+            ui.heading("Solar balloon launch");
+            // On a narrow screen there is no room for the one on the picture.
+            let right = egui::Layout::right_to_left(egui::Align::Center);
+            ui.with_layout(right, |ui| {
+                if ui.button("☰").on_hover_text("Hide the controls").clicked() {
+                    self.show_controls = Some(false);
+                }
+            });
+        });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui
@@ -538,10 +564,13 @@ impl App {
             Phase::Heating => {
                 let now = r.air_inside_k - self.stage.world.params().air_temperature_k;
                 let coming = self.stage.world.warmth_coming(&self.inputs.controls);
-                let needed = self.needed_now_k.map(|_| self.stage.world.warmth_needed_now());
+                let needed = self.stage.world.warmth_needed_now();
                 let text = match needed {
                     _ if self.stage.world.box_carried() => {
                         "The balloon stands by itself. Ray walks it upwind, to have room to go along with it at the launch.".to_owned()
+                    }
+                    _ if r.lift_kg > r.weight_kg && !self.inputs.controls.auto_release => {
+                        "The balloon pulls on the cord hard enough to carry the box. Ray holds on until you press “Let go now”.".to_owned()
                     }
                     _ if r.lift_kg > r.weight_kg => {
                         "The balloon pulls on the cord hard enough to carry the box. It is let go once it can lift a little more.".to_owned()
@@ -553,6 +582,9 @@ impl App {
                     Some(needed) => format!(
                         "Sunlight on the dark film warms the air inside. It expands, and some leaves through the open bottom. It is {now:.0} °C warmer than outside, and needs {needed:.0} °C to fly."
                     ),
+                    None if self.needed_now_k.is_some() => {
+                        "Too much air has left the balloon for it to fly. Press “Start again” for another try.".to_owned()
+                    }
                     None => "This balloon is too heavy to fly.".to_owned(),
                 };
                 ("3. Warming in the sun", text)
@@ -596,10 +628,7 @@ impl App {
             camera.distance_m = (camera.distance_m * zoom).clamp(2.0, 60.0);
         }
 
-        let pixels = ui.ctx().pixels_per_point();
-        let limit = 4096.0;
-        let size =
-            [rect.width(), rect.height()].map(|v| (v * pixels).round().clamp(1.0, limit) as u32);
+        let size = picture_size(rect.size() * ui.ctx().pixels_per_point());
         let view = self.stage.draw(
             &self.inputs.controls,
             &mut self.scene.lock().expect("drawing failed earlier").shapes,
@@ -613,6 +642,11 @@ impl App {
             },
         ));
 
+        let controls_shown = self.show_controls.unwrap_or(true);
+        if rect.width() < STORY_MIN_WIDTH && (controls_shown || rect.width() < 100.0) {
+            self.scrubbing = false;
+            return; // the controls take up almost the whole screen
+        }
         let r = self.stage.world.readout();
         let (title, text) = self.story(&r);
         let width = (rect.width() - 40.0).min(460.0);
@@ -700,6 +734,13 @@ mod tests {
                 "at {speed}x: {average}"
             );
         }
+    }
+
+    #[test]
+    fn a_very_large_screen_keeps_the_picture_in_shape() {
+        assert_eq!(picture_size(egui::vec2(1280.0, 720.0)), [1280, 720]);
+        assert_eq!(picture_size(egui::vec2(5120.0, 2880.0)), [4096, 2304]);
+        assert_eq!(picture_size(egui::vec2(0.0, 500.0)), [1, 500]);
     }
 
     #[test]

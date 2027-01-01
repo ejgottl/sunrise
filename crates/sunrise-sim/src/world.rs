@@ -75,12 +75,13 @@ const WALK_UP_TO_WIND_M_S: f64 = 2.5;
 /// A slow walk, because the balloon lags behind and would be pulled down to the grass.
 const WALK_UPWIND_M_S: f64 = 0.25;
 /// Walking pulls the balloon down, and its film must not drag over the grass. So the person sets out
-/// with the film this far off the ground, at full pace only above the second height, stops at the
-/// third, and puts the box down again at the last.
+/// with the film this far off the ground, walks at full pace only above the second height, and at the
+/// last stops and puts the box down again, until it has risen.
 const CLEAR_TO_SET_OUT_M: f64 = 2.0;
 const CLEAR_TO_WALK_FAST_M: f64 = 1.5;
 const CLEAR_TO_WALK_M: f64 = 1.0;
-const TOO_LOW_M: f64 = 0.4;
+/// Slowest part of the full pace, so that the walk always ends.
+const SLOWEST_PACE: f64 = 0.2;
 /// How long it takes to pick up the box, and to put it down again.
 const PICK_UP_BOX_S: f64 = 2.5;
 /// Where the box is carried: behind the cord hand, to the side, and above the ground.
@@ -90,8 +91,9 @@ const CARRIED_UP_M: f64 = 0.4;
 /// Where the person holds the launch cord: distance upwind of the mouth's first place, and height.
 const CORD_HAND_UPWIND_M: f64 = 1.0;
 const CORD_HAND_HEIGHT_M: f64 = 1.5;
-/// Where the box waits on the ground: upwind, and to the side.
-const BOX_UPWIND_M: f64 = 2.6;
+/// Where the box waits on the ground: this far upwind of the hand that holds the cord at most, and to
+/// the side.
+const BOX_BEHIND_HAND_M: f64 = 1.6;
 const BOX_ASIDE_M: f64 = 0.9;
 /// Points on the hoop where the three cords to the tether are tied.
 pub const CORD_SEGMENTS: [usize; 3] = [0, 13, 27];
@@ -103,6 +105,8 @@ const KEPT: f64 = 0.955;
 const NATURAL_FILL: f64 = 0.955;
 /// Height at which the launch is over. The model has no weather or altitude effects.
 pub const FINISH_HEIGHT_M: f64 = 80.0;
+/// No sunlight warms the air inside by more than this.
+const MOST_WARMTH_K: f64 = 100.0;
 /// How long there must be enough lift before the box is let go.
 const RELEASE_DELAY_S: f64 = 2.0;
 /// Lowest height of the hoop's middle while it is held up to the fan.
@@ -114,6 +118,8 @@ const HELD_CLEAR_M: f64 = 0.1;
 const TIPPED_RAD: f64 = 0.25 * std::f64::consts::PI;
 /// Filling is over when the pressure inside reaches this part of what the fan and wind can give.
 const STALLED: f64 = 0.95;
+/// For this long, because a change of the wind upsets the pressure for a moment.
+const STALLED_FOR_S: f64 = 3.0;
 /// Time for the hands to pick the hoop up off the grass.
 const PICK_UP_S: f64 = 2.0;
 
@@ -151,7 +157,7 @@ pub struct Readout {
     pub climb_m_s: f64,
     /// Extra pressure inside at the height of the mouth, averaged over a moment.
     pub overpressure_pa: f64,
-    /// All the air that has come in and gone out through the mouth since the hoop was set down.
+    /// All the air that has come in and gone out through the mouth since the start.
     pub air_in_kg: f64,
     pub air_out_kg: f64,
     pub sunlit_area_m2: f64,
@@ -219,6 +225,8 @@ pub struct World {
     ram_pa: f64,
     /// Whether it has been filled as far as it should be.
     filled: bool,
+    /// How long no more air has gone in.
+    stalled_s: f64,
     air_in_kg: f64,
     air_out_kg: f64,
 }
@@ -265,11 +273,12 @@ impl World {
         );
 
         let half = 0.5 * params.box_size_m;
-        let box_centre = -downwind * BOX_UPWIND_M - side * BOX_ASIDE_M;
+        let (behind_m, aside_m) = Self::box_from_hand_m(&params);
+        let box_centre = -downwind * (CORD_HAND_UPWIND_M + behind_m) - side * aside_m;
         let radius = params.hoop_radius_m();
-        let drop = (2.0 * radius).min(0.5 * params.tether_length_m);
+        let drop = Self::cords_drop_m(&params);
         // The slack line lies on the ground in a bow.
-        let line_m = params.tether_length_m - drop;
+        let line_m = Self::line_m(&params);
         let straight_m = box_centre.length();
         let bow_m =
             (2.0 / std::f64::consts::PI) * (straight_m * (line_m - straight_m).max(0.0)).sqrt();
@@ -371,6 +380,7 @@ impl World {
             overpressure_pa: 0.0,
             ram_pa: 0.0,
             filled: false,
+            stalled_s: 0.0,
             air_in_kg: 0.0,
             air_out_kg: 0.0,
             envelope: Arc::new(envelope),
@@ -434,7 +444,32 @@ impl World {
     fn enter(&mut self, phase: Phase) {
         self.phase = phase;
         self.phase_time_s = 0.0;
+        if phase == Phase::Released {
+            self.carried = 0.0; // lets go of the box too, if it is still in hand
+        }
         self.update_inertia();
+    }
+
+    /// Where the box waits, as seen from the hand that holds the cord: how far behind it, and how far to
+    /// the side. Near enough for the line to stay slack wherever the balloon is on the launch cord,
+    /// because it is made to break easily.
+    fn box_from_hand_m(params: &Params) -> (f64, f64) {
+        let up_m = CORD_HAND_HEIGHT_M - params.box_size_m;
+        // The balloon is furthest from the box when the cord points straight away from it.
+        let most_m = (0.98 * Self::line_m(params) - params.launch_cord_m).max(0.0);
+        let level_m2 = (most_m.powi(2) - up_m.powi(2)).max(0.0);
+        let aside_m = level_m2.sqrt().min(BOX_ASIDE_M);
+        let behind_m = (level_m2 - aside_m.powi(2)).max(0.0).sqrt();
+        (behind_m.min(BOX_BEHIND_HAND_M), aside_m)
+    }
+
+    /// Length of the line, from where the hoop's three cords meet down to the box.
+    fn line_m(params: &Params) -> f64 {
+        params.tether_length_m - Self::cords_drop_m(params)
+    }
+
+    fn cords_drop_m(params: &Params) -> f64 {
+        (2.0 * params.hoop_radius_m()).min(0.5 * params.tether_length_m)
     }
 
     fn outside_density(&self) -> f64 {
@@ -446,7 +481,7 @@ impl World {
     }
 
     fn warm_m3(&self) -> f64 {
-        self.volume_m3 - self.cool_m3
+        (self.volume_m3 - self.cool_m3).max(0.0)
     }
 
     /// Where the person holds the launch cord.
@@ -558,7 +593,7 @@ impl World {
             let clear_m = self.lowest_film_m();
             let clear = clear_m
                 > if self.carried > 0.0 {
-                    TOO_LOW_M
+                    CLEAR_TO_WALK_M
                 } else {
                     CLEAR_TO_SET_OUT_M
                 };
@@ -569,7 +604,8 @@ impl World {
             }
             let pace = (clear_m - CLEAR_TO_WALK_M) / (CLEAR_TO_WALK_FAST_M - CLEAR_TO_WALK_M);
             let wanted = if goes && self.carried == 1.0 {
-                (pace.clamp(0.0, 1.0) * WALK_UPWIND_M_S).min((2.0 * SLOW_DOWN_M_S2 * left_m).sqrt())
+                (pace.clamp(SLOWEST_PACE, 1.0) * WALK_UPWIND_M_S)
+                    .min((2.0 * SLOW_DOWN_M_S2 * left_m).sqrt())
             } else {
                 0.0
             };
@@ -580,9 +616,10 @@ impl World {
         let t = smooth(self.carried);
         let blend = |on_ground: f64, carried: f64| on_ground + (carried - on_ground) * t;
         let hand = self.cord_hand();
+        let (behind_m, aside_m) = Self::box_from_hand_m(&self.params);
         let place = DVec3::new(hand.x, hand.y, 0.0)
-            + self.upwind * blend(BOX_UPWIND_M - CORD_HAND_UPWIND_M, CARRIED_BEHIND_M)
-            + DVec3::Z.cross(self.upwind) * blend(BOX_ASIDE_M, CARRIED_ASIDE_M)
+            + self.upwind * blend(behind_m, CARRIED_BEHIND_M)
+            + DVec3::Z.cross(self.upwind) * blend(aside_m, CARRIED_ASIDE_M)
             + DVec3::Z * (0.5 * self.params.box_size_m + blend(0.0, CARRIED_UP_M));
         let was = self.box_centre();
         for x in &mut self.pos[BOX_START..] {
@@ -620,7 +657,7 @@ impl World {
             let part = (KEPT * params.cold_fill_fraction * outside / inside).min(NATURAL_FILL);
             (outside - inside) * part * envelope.full_volume_m3
         };
-        let (mut lo, mut hi) = (0.0, 100.0);
+        let (mut lo, mut hi) = (0.0, MOST_WARMTH_K);
         if lift(hi) < total_kg {
             return None;
         }
@@ -636,10 +673,12 @@ impl World {
     }
 
     /// How much warmer than outside the air now inside must get before the balloon is let go. Warm air
-    /// that weighs m lifts m (T_inside / T_outside - 1), as long as it has room to expand.
-    pub fn warmth_needed_now(&self) -> f64 {
+    /// that weighs m lifts m (T_inside / T_outside - 1), as long as it has room to expand. `None` if so
+    /// little is left that no temperature is enough.
+    pub fn warmth_needed_now(&self) -> Option<f64> {
         let needed_kg = self.weight_kg() + self.params.release_spare_kg;
-        self.params.air_temperature_k * needed_kg / self.gas_kg
+        let needed_k = self.params.air_temperature_k * needed_kg / self.gas_kg;
+        (needed_k < MOST_WARMTH_K).then_some(needed_k)
     }
 
     /// How much warmer than outside the air inside would end up, in kelvin, if the sun and wind
@@ -775,8 +814,11 @@ impl World {
                 let enough = self.params.cold_fill_fraction * self.envelope.full_volume_m3;
                 // Or as full as the fan and the wind can make it.
                 let stalled = self.gas_volume() > 0.5 * enough
+                    && self.ram_pa > 0.0
+                    && self.turn_m_s.abs() < 0.01 // not while walking round to face the wind
                     && self.overpressure_pa > STALLED * self.ram_pa;
-                self.filled |= self.gas_volume() >= enough || stalled;
+                self.stalled_s = if stalled { self.stalled_s + dt } else { 0.0 };
+                self.filled |= self.gas_volume() >= enough || self.stalled_s >= STALLED_FOR_S;
                 let own_kg = self.envelope.film_kg + self.params.hoop_mass_kg();
                 if self.filled && self.lift_kg() > STANDS_WITH_LIFT * own_kg {
                     self.enter(Phase::Standing);
@@ -814,13 +856,17 @@ impl World {
         let radius = self.params.hoop_radius_m();
         if self.phase == Phase::Filling {
             // Held up to the fan, which blows the loose film out of the way.
-            return std::f64::consts::PI * radius * radius;
+            return self.params.filling_opening * std::f64::consts::PI * radius * radius;
         }
         // Close to the grass, air can only pass through the gap below the hoop.
         let gap = std::f64::consts::TAU * radius * (self.mouth_centre().z.max(0.0) + GRASS_GAP_M);
+        (std::f64::consts::PI * radius * radius).min(gap) * self.not_collapsed()
+    }
+
+    /// 1 for a mouth that is clear, falling to 0 as the last of the air leaves and film blocks it.
+    fn not_collapsed(&self) -> f64 {
         let fraction = self.volume_m3 / self.envelope.full_volume_m3;
-        let passes = (fraction - EMPTY_FRACTION) / (COLLAPSED_FRACTION - EMPTY_FRACTION);
-        (std::f64::consts::PI * radius * radius).min(gap) * passes.clamp(1e-6, 1.0)
+        ((fraction - EMPTY_FRACTION) / (COLLAPSED_FRACTION - EMPTY_FRACTION)).clamp(0.0, 1.0)
     }
 
     /// Lets a volume of air out through the mouth, or in if it is negative.
@@ -922,12 +968,13 @@ impl World {
         }
         self.find_boundary();
         let open_area_m2 = self.open_area();
-        let mut pressure_sum = 0.0;
-        let opening = if self.phase == Phase::Filling {
-            self.params.filling_opening
+        // The fan can blow into an empty balloon, but the last of the air does not come out again.
+        let way_out_m2 = if self.phase == Phase::Filling {
+            open_area_m2 * self.not_collapsed()
         } else {
-            1.0
+            open_area_m2
         };
+        let mut pressure_sum = 0.0;
         for substep in 0..substeps {
             self.add_up_forces(controls);
             self.prev.copy_from_slice(&self.pos);
@@ -941,7 +988,7 @@ impl World {
                     self.pos[i] = mouth_from[k].lerp(mouth_to[k], t);
                 }
             }
-            pressure_sum += self.keep_volume(h, open_area_m2 * opening);
+            pressure_sum += self.keep_volume(h, open_area_m2, way_out_m2);
             self.keep_lengths(h);
             self.keep_hoop_round();
             self.keep_above_grass();
@@ -1035,7 +1082,7 @@ impl World {
 
     /// Makes the film enclose the volume the air needs, and lets air through the mouth. Returns the
     /// extra pressure inside at the height of the mouth, in pascals.
-    fn keep_volume(&mut self, h: f64, open_area_m2: f64) -> f64 {
+    fn keep_volume(&mut self, h: f64, way_in_m2: f64, way_out_m2: f64) -> f64 {
         self.gradient.fill(DVec3::ZERO);
         // Same sum as `volume`, sharing the area vectors with the gradient.
         let o = self.pos[0];
@@ -1057,10 +1104,15 @@ impl World {
         //   air:   wanted - (wanted / P) p - out,   since air at pressure P has stiffness P / V
         //   mouth: out = flow sign(q) sqrt|q|,      q = p - ram
         let give = total * h * h + wanted / self.params.air_pressure_pa;
+        let drive = wanted - enclosed - give * self.ram_pa;
+        let open_area_m2 = if drive > 0.0 { way_out_m2 } else { way_in_m2 };
         let flow =
             MOUTH_FLOW_COEFFICIENT * open_area_m2 * h * (2.0 / self.outside_density()).sqrt();
-        let drive = wanted - enclosed - give * self.ram_pa;
-        let root = 2.0 * drive.abs() / (flow + (flow * flow + 4.0 * give * drive.abs()).sqrt());
+        let root = if drive == 0.0 {
+            0.0
+        } else {
+            2.0 * drive.abs() / (flow + (flow * flow + 4.0 * give * drive.abs()).sqrt())
+        };
         let pressure = self.ram_pa + drive.signum() * root * root;
         self.pass_mouth(flow * drive.signum() * root);
         let push = pressure * h * h;
@@ -1317,7 +1369,7 @@ mod tests {
     #[test]
     fn the_film_does_not_drag_over_the_grass_while_walked_upwind() {
         std::thread::scope(|s| {
-            for wind_speed_m_s in [1.0, 4.0] {
+            for wind_speed_m_s in [1.0, 1.5] {
                 s.spawn(move || {
                     let controls = Controls {
                         wind_speed_m_s,
@@ -1335,6 +1387,10 @@ mod tests {
                     println!(
                         "wind {wind_speed_m_s}: walked {} m, film {lowest_m} m up",
                         world.walked_m
+                    );
+                    assert!(
+                        world.walked_m > 1.0,
+                        "hardly walked at {wind_speed_m_s} m/s"
                     );
                     assert!(lowest_m > 0.15, "{lowest_m} m at {wind_speed_m_s} m/s");
                 });
@@ -1394,6 +1450,119 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn an_empty_balloon_in_the_hands_does_no_harm() {
+        // Small ones empty within seconds when the wind turns round as the filling starts.
+        let small = Params {
+            diameter_m: 1.5,
+            ..Params::assumed_launch()
+        };
+        let no_fan = Params {
+            fan_pressure_pa: 0.0,
+            ..small.clone()
+        };
+        std::thread::scope(|s| {
+            for (params, wind_speed_m_s) in
+                [(&small, 2.1), (&small, 3.0), (&small, 8.0), (&no_fan, 0.0)]
+            {
+                s.spawn(move || {
+                    let mut controls = Controls {
+                        wind_speed_m_s,
+                        ..calm()
+                    };
+                    let mut world = World::new(params.clone(), &controls);
+                    controls.wind_heading_rad = std::f64::consts::PI;
+                    run(&mut world, &controls, 30.0);
+                    let part = world.volume_m3 / world.envelope.full_volume_m3;
+                    assert!(part > 0.5 * EMPTY_FRACTION, "{part} full");
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_change_of_wind_does_not_end_the_filling() {
+        let mut controls = Controls {
+            wind_speed_m_s: 5.0,
+            ..calm()
+        };
+        let params = Params {
+            filling_opening: 1.0,
+            ..Params::assumed_launch()
+        };
+        let mut world = World::new(params, &controls);
+        while world.gas_volume() < 0.42 * world.envelope.full_volume_m3 {
+            world.step(&controls);
+        }
+        controls.wind_heading_rad = std::f64::consts::PI;
+        run(&mut world, &controls, 90.0);
+        let part = world.gas_volume() / world.envelope.full_volume_m3;
+        assert!(world.filled && part > 0.58, "{part} full");
+    }
+
+    #[test]
+    fn the_line_to_the_box_stays_slack_until_the_launch() {
+        std::thread::scope(|s| {
+            for (diameter_m, wind_speed_m_s) in [(1.5, 1.0), (5.8, 0.0), (5.8, 3.0), (8.0, 0.0)] {
+                s.spawn(move || {
+                    let params = Params {
+                        diameter_m,
+                        ..Params::assumed_launch()
+                    };
+                    let controls = Controls {
+                        wind_speed_m_s,
+                        ..calm()
+                    };
+                    let mut world = ready(params, &controls, 14.0);
+                    let mut furthest_m: f64 = 0.0;
+                    for _ in 0..80 {
+                        run_at(&mut world, &controls, 14.0, 0.5);
+                        let top = world.box_centre() + DVec3::Z * 0.5 * world.params.box_size_m;
+                        furthest_m = furthest_m.max(world.pos[TETHER_START].distance(top));
+                    }
+                    let line_m = World::line_m(&world.params);
+                    assert!(
+                        furthest_m < line_m,
+                        "{diameter_m} m at {wind_speed_m_s} m/s: {furthest_m} m with {line_m} m of line"
+                    );
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn the_line_to_the_box_is_long_enough_in_every_direction() {
+        for tenths in 15..=80 {
+            let params = Params {
+                diameter_m: f64::from(tenths) / 10.0,
+                ..Params::assumed_launch()
+            };
+            let (behind_m, aside_m) = World::box_from_hand_m(&params);
+            let up_m = CORD_HAND_HEIGHT_M - params.box_size_m;
+            let furthest_m = DVec3::new(behind_m, aside_m, up_m).length() + params.launch_cord_m;
+            let line_m = World::line_m(&params);
+            assert!(
+                furthest_m < line_m,
+                "{furthest_m} m with {line_m} m of line"
+            );
+        }
+    }
+
+    #[test]
+    fn letting_go_early_lets_go_of_the_box_too() {
+        let controls = Controls {
+            wind_speed_m_s: 1.0,
+            ..calm()
+        };
+        let mut world = ready(Params::assumed_launch(), &controls, 12.0);
+        while !world.box_carried() {
+            assert!(world.time_s < 300.0, "never picked up the box");
+            run_at(&mut world, &controls, 12.0, 0.1);
+        }
+        world.release();
+        assert!(world.phase == Phase::Released && !world.box_carried());
     }
 
     #[test]
@@ -1536,7 +1705,7 @@ mod tests {
             for ram_pa in [0.0, 3.0] {
                 world.ram_pa = ram_pa;
                 let before = world.gas_volume() + world.cool_m3;
-                let pressure = world.keep_volume(h, area) - ram_pa;
+                let pressure = world.keep_volume(h, area, area) - ram_pa;
                 let speed = (2.0 * pressure.abs() / world.outside_density()).sqrt();
                 let expected = MOUTH_FLOW_COEFFICIENT * area * speed * pressure.signum() * h;
                 let out = before - world.gas_volume() - world.cool_m3;
@@ -1669,12 +1838,13 @@ mod tests {
             (ratio - 1.0).abs() < 0.02,
             "at {needed} K the lift is {ratio} of what is needed"
         );
-        let needed_now = world.warmth_needed_now();
-        set_temperature(&mut world, needed_now);
-        let ratio = world.gas_kg * needed_now
-            / world.params.air_temperature_k
-            / (world.weight_kg() + world.params.release_spare_kg);
-        assert!((ratio - 1.0).abs() < 1e-9);
+        let needed_now = world.warmth_needed_now().unwrap();
+        run_at(&mut world, &calm(), needed_now, 20.0);
+        let ratio = world.lift_kg() / (world.weight_kg() + world.params.release_spare_kg);
+        assert!(
+            (ratio - 1.0).abs() < 0.02,
+            "at {needed_now} K the lift is {ratio} of what is needed"
+        );
         assert!(
             (needed_now / needed - 1.0).abs() < 0.05,
             "{needed} K forecast before the launch, {needed_now} K during it"

@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Wake, Waker};
 use wasm_bindgen::prelude::*;
 
@@ -36,6 +37,32 @@ extern "C" {
 
     #[wasm_bindgen(js_name = queueMicrotask)]
     fn queue_microtask(task: &JsValue);
+
+    /// Sends the page an "error" event.
+    #[wasm_bindgen(js_name = reportError)]
+    fn report_error(error: &JsValue);
+}
+
+/// Tells the page when the browser takes the graphics device away, for example after a driver restart.
+/// Nothing can be drawn after that.
+pub fn tell_when_graphics_stop(device: &eframe::wgpu::Device) {
+    device.set_device_lost_callback(|reason, message| {
+        if reason != eframe::wgpu::DeviceLostReason::Destroyed {
+            report_error(&JsValue::from_str(&format!("graphics lost: {message}")));
+        }
+    });
+}
+
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// Called by the page once nothing can be drawn any more, so that the launch does not go on unseen.
+#[wasm_bindgen]
+pub fn stop() {
+    STOPPED.store(true, Ordering::Relaxed);
+}
+
+pub fn stopped() -> bool {
+    STOPPED.load(Ordering::Relaxed)
 }
 
 // Starting up is the only thing here that has to wait for the browser, so this runs one future

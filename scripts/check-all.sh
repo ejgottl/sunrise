@@ -44,6 +44,7 @@ for part in "${parts[@]}"; do
 done
 ((failed)) && exit 1
 if [[ " ${parts[*]} " == *" web "* ]]; then
-    scripts/dist-digest.sh >dist.sha256 || exit 1
+    digest=$(scripts/dist-digest.sh) || exit 1
+    echo "$digest" >dist.sha256
     echo "Checks passed. dist/ is $(cat dist.sha256)"
 fi

@@ -135,6 +135,10 @@ impl Params {
             assert!(v >= lo && v <= hi, "{name} = {v} is outside {lo}..={hi}");
         };
         check("diameter_m", self.diameter_m, 1.0, 8.0);
+        assert!(
+            self.sun_azimuth_rad.is_finite(),
+            "sun_azimuth_rad is not a number"
+        );
         check(
             "hoop_radius_per_diameter",
             self.hoop_radius_per_diameter,

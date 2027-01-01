@@ -321,10 +321,17 @@ impl Shapes {
     }
 
     /// The cord by which the person holds the balloon. It runs from the hands through the point where
-    /// the hoop's lines meet, and back. `held` is the length of the loop, or nothing once it is out.
-    pub fn launch_cord(&mut self, world: &World, feet: DVec3, hand: DVec3, held: Option<f64>) {
+    /// the hoop's lines meet, and back. `held` is the length of the loop and
+    /// whether the person has both ends, or nothing once it is out.
+    pub fn launch_cord(
+        &mut self,
+        world: &World,
+        feet: DVec3,
+        hand: DVec3,
+        held: Option<(f64, bool)>,
+    ) {
         const THICK: f32 = 0.007;
-        if let Some(loop_m) = held {
+        if let Some((loop_m, both_ends)) = held {
             let knot = self.local(world.tether_points()[0]);
             let hand = self.local(hand);
             let across = (knot - hand).cross(Vec3::Z).normalize_or(Vec3::X) * 0.03;
@@ -347,8 +354,8 @@ impl Shapes {
                     .collect()
             };
             self.tube(&strand(hand + across), 5, |_| PARACORD);
-            let hanging_m = 2.0 * loop_m as f32 - straight;
-            let end = if straight < loop_m as f32 {
+            let hanging_m = (2.0 * loop_m as f32 - straight).max(0.0);
+            let end = if both_ends {
                 hand - across
             } else {
                 // One end has been let go. It hangs from the hoop, and is pulled up and through.

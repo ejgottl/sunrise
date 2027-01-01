@@ -5,14 +5,14 @@
      add #licenses to its address. They are inside the file, so this works offline too. -->
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Solar balloon launch</title>
 <link rel="icon" href="data:image/svg+xml,@ICON@">
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #9fb9d3; }
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; outline: none; touch-action: none; }
   #message { position: fixed; inset: 0; display: grid; place-content: center; padding: 2rem;
-             font: 1.1rem/1.5 system-ui, sans-serif; color: #14222f; text-align: center; }
+             font: 1.1rem/1.5 system-ui, sans-serif; color: #14222f; text-align: center; background: #9fb9d3f0; }
   #message[hidden] { display: none; }
   #licenses { position: fixed; inset: 0; margin: 0; padding: 1rem; overflow: auto; background: #fff; color: #14222f;
               font: .85rem/1.45 ui-monospace, monospace; white-space: pre-wrap; }
@@ -32,6 +32,19 @@ function fail(error) {
   message.hidden = false;
   message.textContent = "The simulator could not start. It needs a recent version of Chrome, Edge, Firefox or Safari with graphics acceleration turned on.";
 }
+// A fault in the simulator stops it for good, and so does losing the graphics device.
+let started = false;
+function stopped(error) {
+  const lost = typeof error === "string" && error.startsWith("graphics lost");
+  if (!lost && !(error instanceof WebAssembly.RuntimeError)) return;
+  if (!started) return fail(error);
+  if (lost) stop();
+  message.hidden = false;
+  message.textContent = "The simulator has stopped. Reload the page to start again.";
+}
+addEventListener("error", event => stopped(event.error));
+addEventListener("unhandledrejection", event => stopped(event.reason));
+document.getElementById("field").addEventListener("webglcontextlost", () => stopped("graphics lost"));
 function unpack(id, type) {
   const packed = Uint8Array.from(atob(document.getElementById(id).textContent), c => c.charCodeAt(0));
   const unpacked = new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"));
@@ -49,7 +62,7 @@ try {
     document.body.replaceChildren(page);
   } else {
     await __wbg_init({ module_or_path: unpack("program", "application/wasm") });
-    start(document.getElementById("field"), error => error ? fail(error) : (message.hidden = true));
+    start(document.getElementById("field"), error => error ? fail(error) : (message.hidden = started = true));
   }
 } catch (error) {
   fail(error);

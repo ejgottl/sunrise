@@ -234,6 +234,11 @@ Version 0.3.0 had a fault: at 2.5 m/s of wind the balloon emptied, and the simul
 flat, the hoop could turn over as it was let go, and then the wind no longer held the air in. The hoop
 is no longer laid flat, and an emptied balloon no longer stops anything.
 
+A review of 0.4.0 found more, fixed in 0.4.1: a 1.5 m balloon could still empty and stop the simulator,
+if the wind turned round in the first second; a turn of the wind ended the filling early; and the
+line to the box was pulled tight before the launch, though it is made to break easily. The box now
+waits closer to Ray.
+
 ## Compared with EarthSHAB
 
 Done on 2026-12-31 with EarthSHAB's own code, commit `d3f32b3`, without its winds and

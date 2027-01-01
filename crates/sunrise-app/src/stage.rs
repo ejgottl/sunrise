@@ -54,6 +54,15 @@ pub struct Stage {
     fan_aside: f64,
     /// Angle of its blades.
     fan_turned: f64,
+    cord: Cord,
+}
+
+/// The launch cord, which the person lets go of in two steps, and never gets back.
+#[derive(Clone, Copy, PartialEq)]
+enum Cord {
+    BothEndsHeld,
+    OneEndHeld,
+    Dropped,
 }
 
 impl Stage {
@@ -65,6 +74,7 @@ impl Stage {
             facing: DVec3::X,
             fan_aside: f64::from(!world.fan_runs(controls)),
             fan_turned: 0.0,
+            cord: Cord::BothEndsHeld,
             world,
             camera,
         };
@@ -82,6 +92,7 @@ impl Stage {
         if fan_runs {
             self.fan_turned = (self.fan_turned + 47.0 * FRAME_DT_S) % std::f64::consts::TAU;
         }
+        self.let_cord_run();
         let (spot, facing) = self.workplace();
         let out = self.clear_of_film(self.feet, 0.35);
         let backing = out != self.feet;
@@ -117,10 +128,19 @@ impl Stage {
     /// Whether the person still has hold of the launch cord. At first they let it out, and the balloon
     /// picks up the box. Then they drop one end, and it runs out from under the hoop.
     fn holds_cord(&self) -> bool {
-        let knot = self.world.tether_points()[0];
-        self.world.on_cord()
-            || self.world.readout().phase == Phase::Released
-                && (knot - self.cord_hand()).length() < 2.0 * self.cord_loop_m()
+        self.cord != Cord::Dropped
+    }
+
+    fn let_cord_run(&mut self) {
+        if self.world.on_cord() {
+            return;
+        }
+        let out_m = (self.world.tether_points()[0] - self.cord_hand()).length();
+        if out_m >= 2.0 * self.cord_loop_m() || self.world.readout().phase == Phase::Finished {
+            self.cord = Cord::Dropped;
+        } else if out_m >= self.cord_loop_m() && self.cord == Cord::BothEndsHeld {
+            self.cord = Cord::OneEndHeld;
+        }
     }
 
     fn cord_loop_m(&self) -> f64 {
@@ -207,9 +227,7 @@ impl Stage {
         let payload = self.world.box_centre();
         let on_ground = balloon.lerp(payload, 0.25);
         // Low enough to keep the person in view while they walk along.
-        let knot = self.world.tether_points()[0];
-        let loop_held = (knot - self.cord_hand()).length() < self.cord_loop_m();
-        let highest = if self.escorting() && loop_held {
+        let highest = if self.escorting() && self.cord == Cord::BothEndsHeld {
             7.5
         } else {
             f64::INFINITY
@@ -282,7 +300,9 @@ impl Stage {
         shapes.balloon(&self.world);
         shapes.hoop(&self.world);
         shapes.tether(&self.world);
-        let held = self.holds_cord().then_some(self.cord_loop_m());
+        let held = self
+            .holds_cord()
+            .then_some((self.cord_loop_m(), self.cord == Cord::BothEndsHeld));
         shapes.launch_cord(&self.world, self.feet, self.cord_hand(), held);
         shapes.payload(&self.world);
         let upwind = self.world.upwind_at_start();

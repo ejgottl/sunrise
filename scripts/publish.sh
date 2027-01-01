@@ -24,7 +24,9 @@ check() { env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID scripts/check-sit
 
 # On GitHub, deploy.yml only runs for main.
 [[ -n "${GITHUB_ACTIONS:-}" ]] || env -u CLOUDFLARE_API_TOKEN scripts/require-pushed-main.sh
-[[ -f dist.sha256 && -d dist && "$(scripts/dist-digest.sh)" == "$(cat dist.sha256)" ]] ||
+[[ -s dist.sha256 && -d dist ]] || fail "run scripts/check-all.sh first"
+digest=$(scripts/dist-digest.sh)
+[[ -n "$digest" && "$digest" == "$(cat dist.sha256)" ]] ||
     fail "dist/ is missing or changed after it was checked; run scripts/check-all.sh"
 [[ -n "${CLOUDFLARE_API_TOKEN:-}" && -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]] ||
     fail "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must be set"

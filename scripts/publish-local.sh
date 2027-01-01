@@ -12,6 +12,11 @@ scripts/require-pushed-main.sh
 
 account=${CLOUDFLARE_ACCOUNT_ID:-}
 [[ -n "$account" ]] || read -rp "Cloudflare account ID: " account
+account=${account//[[:space:]]/}
+if [[ ! "$account" =~ ^[0-9a-f]{32}$ ]]; then
+    echo "error: an account ID is 32 digits and letters a to f" >&2
+    exit 1
+fi
 
 # Asks Cloudflare whether the token may work with this account's Workers. The token goes in through
 # standard input, so that it does not show up in the list of running programs.

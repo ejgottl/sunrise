@@ -45,6 +45,18 @@ pub struct View {
     pub tarp_half: Vec3,
 }
 
+impl View {
+    /// Which way is up in the picture. Looking straight up or down, that cannot be the sky.
+    fn up(&self) -> Vec3 {
+        let ahead = (self.look_at - self.eye).normalize_or(Vec3::X);
+        if ahead.z.abs() > 0.9999 {
+            Vec3::Y
+        } else {
+            Vec3::Z
+        }
+    }
+}
+
 pub struct Renderer {
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
@@ -75,6 +87,15 @@ struct Picture {
     result: wgpu::Texture,
     result_view: wgpu::TextureView,
     copy_group: wgpu::BindGroup,
+}
+
+impl Drop for Picture {
+    /// Browsers free textures only now and then. Resizing the window makes many large ones.
+    fn drop(&mut self) {
+        self.smooth.texture().destroy();
+        self.depth.texture().destroy();
+        self.result.destroy();
+    }
 }
 
 fn to_bytes<const N: usize>(values: impl Iterator<Item = [u8; N]>) -> Vec<u8> {
@@ -406,6 +427,7 @@ impl Renderer {
         if self.picture.as_ref().is_some_and(|p| p.size == size) {
             return;
         }
+        self.picture = None; // frees the old one first
         let target = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let view = |t: wgpu::Texture| t.create_view(&Default::default());
         let result = texture(
@@ -497,7 +519,7 @@ impl Renderer {
             45f32.to_radians()
         };
         let view_proj = projection::perspective(fov_y, aspect, 0.05, 6000.0)
-            * camera_view::look_at_mat4(view.eye, view.look_at, Vec3::Z);
+            * camera_view::look_at_mat4(view.eye, view.look_at, view.up());
         let r = view.shadow_radius;
         let sun_eye = view.shadow_centre + view.towards_sun * 2.0 * r;
         let sun_up = if view.towards_sun.z > 0.99 {

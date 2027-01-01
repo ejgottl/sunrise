@@ -94,10 +94,10 @@ pub fn compass(ui: &mut Ui, from_deg: &mut f64) -> Response {
 }
 
 /// Where the pointer is on the gauge, from 0 to 1. Across the gap at the bottom it stays at the end
-/// it came from.
-fn gauge_part(angle: f64, before: f64) -> f64 {
+/// it came from. A drag cannot cross the gap, but a click can go anywhere.
+fn gauge_part(angle: f64, before: f64, dragging: bool) -> f64 {
     let part = (angle - GAUGE_START) / GAUGE_SWEEP;
-    if !(0.0..=1.0).contains(&part) || (part - before).abs() > 0.7 {
+    if !(0.0..=1.0).contains(&part) || dragging && (part - before).abs() > 0.7 {
         before.round()
     } else {
         part
@@ -107,8 +107,10 @@ fn gauge_part(angle: f64, before: f64) -> f64 {
 /// A gauge from 0 to `max`, in steps of 0.1.
 pub fn gauge(ui: &mut Ui, value: &mut f64, max: f64, unit: &str) -> Response {
     let (response, centre, radius, turned) = face(ui);
+    // Where a drag starts is free to choose, like a click.
+    let dragging = response.dragged() && !response.drag_started();
     if let Some(angle) = turned {
-        *value = (max * gauge_part(angle, *value / max) * 10.0).round() / 10.0;
+        *value = (max * gauge_part(angle, *value / max, dragging) * 10.0).round() / 10.0;
     }
     let angle = |v: f64| GAUGE_START + GAUGE_SWEEP * v / max;
     for i in 0..=max as u32 {
@@ -150,11 +152,17 @@ mod tests {
 
     #[test]
     fn gauge_does_not_jump_across_the_gap() {
-        assert_eq!(gauge_part(0.0, 0.4), 0.5);
-        assert_eq!(gauge_part(PI, 0.95), 1.0);
-        assert_eq!(gauge_part(-PI, 0.05), 0.0);
+        assert_eq!(gauge_part(0.0, 0.4, true), 0.5);
+        assert_eq!(gauge_part(PI, 0.95, true), 1.0);
+        assert_eq!(gauge_part(-PI, 0.05, true), 0.0);
         // Past the gap and up the other side.
-        assert_eq!(gauge_part(-0.7 * PI, 1.0), 1.0);
-        assert_eq!(gauge_part(0.7 * PI, 0.0), 0.0);
+        assert_eq!(gauge_part(-0.7 * PI, 1.0, true), 1.0);
+        assert_eq!(gauge_part(0.7 * PI, 0.0, true), 0.0);
+    }
+
+    #[test]
+    fn a_click_sets_the_gauge_from_anywhere() {
+        assert_eq!(gauge_part(0.75 * PI, 0.125, false), 1.0);
+        assert_eq!(gauge_part(-0.75 * PI, 0.9, false), 0.0);
     }
 }
