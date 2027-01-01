@@ -12,7 +12,7 @@ pub const FLOATS_PER_VERTEX: usize = 10;
 
 // Colors follow photos of a real one: clear film dusted with charcoal, dark tape on the seams,
 // a light blue cooler, and an orange parachute. The hoop is a thin carbon rod.
-const FILM: Vec4 = Vec4::new(0.095, 0.10, 0.112, 0.9);
+const FILM_GLOSS: f32 = 0.9;
 const TAPE: Vec4 = Vec4::new(0.03, 0.03, 0.033, 0.6);
 const TARP: Vec4 = Vec4::new(0.42, 0.44, 0.46, 0.15);
 const FAN: Vec4 = Vec4::new(0.80, 0.80, 0.78, 0.2);
@@ -21,6 +21,7 @@ const FAN_BLADE: Vec4 = Vec4::new(0.30, 0.42, 0.52, 0.4);
 const PARACHUTE: Vec4 = Vec4::new(0.90, 0.13, 0.02, 0.1);
 const HOOP: Vec4 = Vec4::new(0.02, 0.02, 0.022, 0.5);
 const STRING: Vec4 = Vec4::new(0.75, 0.68, 0.5, 0.0);
+const PARACORD: Vec4 = Vec4::new(0.04, 0.16, 0.62, 0.05);
 const FOAM: Vec4 = Vec4::new(0.10, 0.48, 0.68, 0.1);
 const FOAM_LID: Vec4 = Vec4::new(0.16, 0.58, 0.78, 0.1);
 const CAMERA: Vec4 = Vec4::new(0.03, 0.03, 0.035, 1.0);
@@ -42,6 +43,31 @@ pub struct Shapes {
     /// Which of the indices are the balloon's film, which is see-through.
     pub film: std::ops::Range<u32>,
     pub origin: DVec3,
+}
+
+/// Where point `i` of the film lies across a fold, 0 on its ridge and 1 in its valley, and how deep the
+/// fold is in metres. A wave of length L and height a takes up a part (pi a / L)^2 / 4 more film than
+/// its length, so the slack gives the height.
+fn fold(world: &World, i: usize) -> (f32, f32) {
+    if i == 0 {
+        return (0.0, 0.0);
+    }
+    let (ring, k) = ((i - 1) / SEGMENTS, (i - 1) % SEGMENTS);
+    let side = |points: &[DVec3], s: usize| {
+        points[point(ring, s) as usize].distance(points[point(ring, s + 1) as usize])
+    };
+    // Over four segments each way, so that the folds do not change from one to the next.
+    let (mut wide, mut flat) = (0.0, 0.0);
+    for s in k + SEGMENTS - 4..k + SEGMENTS + 4 {
+        wide += side(world.film_points(), s);
+        flat += side(&world.envelope().full_shape, s);
+    }
+    // Crumpled film on the ground has more slack than folds this regular can show.
+    let slack = (flat / wide.max(1e-6) - 1.0).clamp(0.0, 0.1);
+    let length = 2.0 * wide / 8.0;
+    let uneven = 1.0 + 0.45 * (2.4 * k as f64).sin() * (1.1 * k as f64 + 1.0).cos();
+    let depth = uneven * length * 2.0 * slack.sqrt() / std::f64::consts::PI;
+    ((k % 2) as f32, depth as f32)
 }
 
 impl Shapes {
@@ -141,7 +167,16 @@ impl Shapes {
         }
         let start = self.next();
         for (&p, n) in points.iter().zip(&normals) {
-            self.vertex(p, n.normalize_or(Vec3::Z), FILM);
+            // Cloth points are too far apart to show the folds in slack film, so the shader draws them,
+            // one for every two segments. In place of a colour it gets where across a fold this is,
+            // and how deep the fold is.
+            let i = self.next() - start;
+            let (across, depth) = fold(world, i as usize);
+            self.vertex(
+                p,
+                n.normalize_or(Vec3::Z),
+                Vec4::new(across, depth, 0.0, FILM_GLOSS),
+            );
         }
         let first = self.indices.len() as u32;
         self.indices
@@ -283,6 +318,55 @@ impl Shapes {
             0.035,
             SOCK_WHITE,
         );
+    }
+
+    /// The cord by which the person holds the balloon. It runs from the hands through the point where
+    /// the hoop's lines meet, and back. `held` is the length of the loop, or nothing once it is out.
+    pub fn launch_cord(&mut self, world: &World, feet: DVec3, hand: DVec3, held: Option<f64>) {
+        const THICK: f32 = 0.007;
+        if let Some(loop_m) = held {
+            let knot = self.local(world.tether_points()[0]);
+            let hand = self.local(hand);
+            let across = (knot - hand).cross(Vec3::Z).normalize_or(Vec3::X) * 0.03;
+            let ground = self.local(feet).z + 0.015;
+            let straight = (knot - hand).length();
+            let slack = if world.on_cord() {
+                (world.cord_m() as f32 - straight).max(0.0)
+            } else {
+                0.0
+            };
+            // A cord a little longer than the gap it spans hangs about this far down in the middle.
+            let sag = (0.375 * straight * slack).sqrt();
+            let strand = |from: Vec3| -> Vec<(Vec3, f32)> {
+                (0..=16)
+                    .map(|i| {
+                        let t = i as f32 / 16.0;
+                        let p = from.lerp(knot, t) - Vec3::Z * (4.0 * sag * t * (1.0 - t));
+                        (Vec3::new(p.x, p.y, p.z.max(ground)), THICK)
+                    })
+                    .collect()
+            };
+            self.tube(&strand(hand + across), 5, |_| PARACORD);
+            let hanging_m = 2.0 * loop_m as f32 - straight;
+            let end = if straight < loop_m as f32 {
+                hand - across
+            } else {
+                // One end has been let go. It hangs from the hoop, and is pulled up and through.
+                knot - Vec3::Z * hanging_m.min(knot.z - self.local(feet).z)
+            };
+            self.tube(&strand(end), 5, |_| PARACORD);
+        } else {
+            // Dropped at the person's feet.
+            let foot = self.local(feet);
+            let loose: Vec<_> = (0..30)
+                .map(|i| {
+                    let t = i as f32 / 29.0;
+                    let at = Vec3::new(0.35 + 0.9 * t, -0.3 + 0.16 * (9.0 * t).sin(), 0.02);
+                    (foot + at, THICK)
+                })
+                .collect();
+            self.tube(&loose, 5, |_| PARACORD);
+        }
     }
 
     pub fn payload(&mut self, world: &World) {

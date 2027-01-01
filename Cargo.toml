@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/sunrise-sim", "crates/sunrise-app"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 homepage = "https://sunrise.lumarestic.com"
 license = "MIT OR Apache-2.0"
@@ -19,6 +19,8 @@ sunrise-sim = { path = "crates/sunrise-sim" }
 # The cloth solver is far too slow for real time without optimization.
 [profile.dev.package.sunrise-sim]
 opt-level = 3
+[profile.dev.package.sunrise-app]
+opt-level = 1
 [profile.dev.package.glam]
 opt-level = 3
 

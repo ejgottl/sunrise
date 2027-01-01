@@ -31,6 +31,9 @@ pub struct Params {
     pub box_size_m: f64,
     pub tether_length_m: f64,
     pub tether_mass_kg: f64,
+    /// Length of the cord by which the person holds the balloon, from the hands to where the hoop's
+    /// lines meet.
+    pub launch_cord_m: f64,
     /// How full the balloon is, by volume, when the fan is switched off.
     pub cold_fill_fraction: f64,
     /// Pressure of the fan's stream, spread over the whole hoop.
@@ -97,21 +100,25 @@ impl Params {
             film_heat_capacity_j_kg_k: 2000.0, // EarthSHAB
             // Chosen so that a launch in full sun and no wind takes roughly as long as the builder's,
             // and so that the balloon does not stand up under heavy cloud. See NOTES.md.
-            film_light_passed: 0.55,
+            film_light_passed: 0.3,
             film_light_reflected: 0.1,
             film_ir_emissivity: 0.92, // EarthSHAB
             payload_mass_kg: 2.0,     // from the builder
             box_size_m: 0.3,
             tether_length_m: 6.0, // estimated from the 360-degree launch video, see NOTES.md
             tether_mass_kg: 0.03,
-            cold_fill_fraction: 0.9,
+            launch_cord_m: 3.0, // guess, short enough that the box stays on the ground
+            // Guess. The builder: "It flies without being completely spherically inflated."
+            cold_fill_fraction: 0.6,
             fan_pressure_pa: 1.0, // guess: a box fan moving about 0.5 m3/s at 2 m/s
             standing_time_s: 6.0,
             air_temperature_k: 288.15,
             air_pressure_pa: 101_325.0,
             sun_elevation_rad: 45f64.to_radians(),
             sun_azimuth_rad: (-60f64).to_radians(), // south-southeast, a mid-morning launch
-            release_spare_kg: 0.2, // from the builder: "a couple hundred grams more"
+            // The builder: at least "a couple hundred grams more" than the payload, and then a climb of
+            // "roughly 1 m/s". 0.2 kg gives only half that speed.
+            release_spare_kg: 0.4,
             grass_reflectivity: 0.2, // EarthSHAB
             grass_friction: 0.6,
             substeps: 20, // with 10, film stretches by 19 % in a 4 m/s wind
@@ -147,6 +154,7 @@ impl Params {
         check("box_size_m", self.box_size_m, 0.05, 1.0);
         check("tether_length_m", self.tether_length_m, 0.3, 20.0);
         check("tether_mass_kg", self.tether_mass_kg, 0.001, 1.0);
+        check("launch_cord_m", self.launch_cord_m, 0.2, 10.0);
         check("cold_fill_fraction", self.cold_fill_fraction, 0.1, 1.0);
         check("fan_pressure_pa", self.fan_pressure_pa, 0.0, 20.0);
         check("standing_time_s", self.standing_time_s, 0.5, 60.0);

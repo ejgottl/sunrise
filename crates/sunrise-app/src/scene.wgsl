@@ -225,8 +225,24 @@ fn fs_solid(in: SolidOut) -> @location(0) vec4<f32> {
     return surface(in, in_shade(sunlit(in.world, facing(in))), 0.0);
 }
 
+const FILM_COLOR = vec3<f32>(0.095, 0.10, 0.112);
+
 @fragment
-fn fs_film(in: SolidOut) -> @location(0) vec4<f32> {
+fn fs_film(sheet: SolidOut) -> @location(0) vec4<f32> {
+    // Folds in slack film, see `fold` in shapes.rs. Tilts the normal by the slope of a height, as in
+    // Mikkelsen, "Bump Mapping Unparametrized Surfaces on the GPU" (2010).
+    let across = 3.14159265 * sheet.color.x;
+    let height = sheet.color.y * (0.5 * cos(across) + 0.12 * cos(3.0 * across));
+    let dx = dpdx(sheet.world);
+    let dy = dpdy(sheet.world);
+    let n0 = normalize(sheet.normal);
+    let rx = cross(dy, n0);
+    let ry = cross(n0, dx);
+    let det = dot(dx, rx);
+    let slope = sign(det) * (dpdx(height) * rx + dpdy(height) * ry);
+    var in = sheet;
+    in.normal = normalize(abs(det) * n0 - slope);
+    in.color = vec4(FILM_COLOR, sheet.color.a);
     let n = facing(in);
     let view = normalize(g.eye.xyz - in.world);
     let passes = g.eye.w;

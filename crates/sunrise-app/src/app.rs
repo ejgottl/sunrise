@@ -4,6 +4,7 @@ use crate::dial;
 use crate::renderer::{Renderer, View};
 use crate::shapes::Shapes;
 use crate::stage::{Camera, Stage};
+use crate::timeline::{Inputs, Timeline};
 use eframe::egui::{self, Color32, RichText};
 use eframe::{egui_wgpu, wgpu};
 use std::sync::{Arc, Mutex};
@@ -19,15 +20,17 @@ const NARROW: f32 = 700.0;
 
 pub struct App {
     stage: Stage,
-    controls: Controls,
+    inputs: Inputs,
+    timeline: Timeline,
     /// Settings for the next launch.
     next: Params,
     /// Warmth needed to fly by this launch, and by the next one.
     needed_now_k: Option<f64>,
     needed_next_k: Option<f64>,
-    wind_from_deg: f64,
     speed: f64,
     playing: bool,
+    /// The timeline is being dragged.
+    scrubbing: bool,
     pace: Pace,
     show_controls: Option<bool>,
     scene: Arc<Mutex<Scene>>,
@@ -188,22 +191,27 @@ impl App {
             s.spacing.item_spacing.y = 5.0;
         });
         let wind_from_deg = 270.0;
-        let controls = Controls {
-            wind_speed_m_s: 1.0,
-            wind_heading_rad: heading_rad(wind_from_deg),
-            sunlight_w_m2: 1000.0,
-            auto_release: true,
+        let inputs = Inputs {
+            controls: Controls {
+                wind_speed_m_s: 1.0,
+                wind_heading_rad: heading_rad(wind_from_deg),
+                sunlight_w_m2: 1000.0,
+                auto_release: true,
+            },
+            wind_from_deg,
         };
         let next = Params::assumed_launch();
+        let stage = Stage::new(next.clone(), &inputs.controls, Camera::default());
         Self {
-            stage: Stage::new(next.clone(), &controls, Camera::default()),
+            timeline: Timeline::new(&stage, inputs),
+            stage,
             needed_now_k: World::warmth_needed(&next),
             needed_next_k: World::warmth_needed(&next),
             next,
-            controls,
-            wind_from_deg,
+            inputs,
             speed: 1.0,
             playing: true,
+            scrubbing: false,
             pace: Pace::default(),
             show_controls: None,
             scene: Arc::new(Mutex::new(Scene {
@@ -215,26 +223,70 @@ impl App {
 
     fn restart(&mut self) {
         let camera = self.stage.camera;
-        self.stage = Stage::new(self.next.clone(), &self.controls, camera);
+        self.stage = Stage::new(self.next.clone(), &self.inputs.controls, camera);
+        self.timeline = Timeline::new(&self.stage, self.inputs);
         self.needed_now_k = self.needed_next_k;
         self.playing = true;
     }
 
     fn advance(&mut self, ctx: &egui::Context) {
-        if !self.playing {
+        if !self.playing || self.scrubbing {
             return;
         }
         let elapsed_s = f64::from(ctx.input(|i| i.unstable_dt));
         let steps = self.pace.steps(elapsed_s, self.speed);
         let started = now_s();
         for _ in 0..steps {
-            self.stage.step(&self.controls);
+            self.timeline.step(&mut self.stage, &mut self.inputs);
         }
         self.pace.took(steps, now_s() - started);
         ctx.request_repaint();
     }
 
+    /// Runs the controls, and notes what was changed.
     fn panel(&mut self, ui: &mut egui::Ui) {
+        let before = self.inputs;
+        let started_at = self.timeline.now();
+        self.show_panel(ui);
+        if self.inputs != before && self.timeline.now() == started_at {
+            self.timeline.change(self.inputs, false);
+        }
+    }
+
+    /// A play button and a slider over the whole launch so far, along the bottom of the picture.
+    fn timeline(&mut self, ui: &mut egui::Ui) {
+        const CLOCK_WIDTH: f32 = 96.0;
+        let seconds = |steps: u64| steps as f64 * FRAME_DT_S;
+        ui.horizontal(|ui| {
+            let button = egui::Button::new(if self.playing { "⏸" } else { "▶" });
+            if ui
+                .add_sized([26.0, 22.0], button)
+                .on_hover_text("Pause or play")
+                .clicked()
+            {
+                self.playing = !self.playing;
+            }
+            let (now, end) = (self.timeline.now(), self.timeline.end());
+            ui.spacing_mut().slider_width =
+                (ui.available_width() - CLOCK_WIDTH - ui.spacing().item_spacing.x).max(60.0);
+            let mut wanted = now as f64;
+            let slider = ui.add(
+                egui::Slider::new(&mut wanted, 0.0..=(end.max(1)) as f64)
+                    .show_value(false)
+                    .trailing_fill(true),
+            );
+            self.scrubbing = slider.is_pointer_button_down_on() || slider.dragged();
+            if slider.changed() {
+                self.timeline
+                    .go_to(wanted.round() as u64, &mut self.stage, &mut self.inputs);
+            }
+            let clock = |s: f64| format!("{}:{:02}", s as u64 / 60, s as u64 % 60);
+            let text = format!("{} / {}", clock(seconds(now)), clock(seconds(end)));
+            ui.label(RichText::new(text).monospace().color(Color32::WHITE));
+        });
+    }
+
+    fn show_panel(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
         ui.heading("Solar balloon launch");
         ui.add_space(6.0);
@@ -268,20 +320,20 @@ impl App {
 
         ui.separator();
         ui.strong("Weather");
-        let sun = &mut self.controls.sunlight_w_m2;
+        let sun = &mut self.inputs.controls.sunlight_w_m2;
         ui.label(format!("Sunlight: {}", describe_sun(*sun)));
         ui.add(
             egui::Slider::new(sun, 0.0..=1100.0)
                 .step_by(10.0)
                 .suffix(" W/m²"),
         );
-        let wind = &mut self.controls.wind_speed_m_s;
+        let wind = &mut self.inputs.controls.wind_speed_m_s;
         ui.label(format!(
             "Wind: {}, {:.0} mph",
             describe_wind(*wind),
             *wind * MPH_PER_M_S
         ));
-        ui.label(format!("from the {}", compass(self.wind_from_deg)));
+        ui.label(format!("from the {}", compass(self.inputs.wind_from_deg)));
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 dial::gauge(ui, wind, MAX_WIND_M_S, "m/s");
@@ -295,9 +347,9 @@ impl App {
             });
             ui.add_space(8.0);
             ui.vertical(|ui| {
-                dial::compass(ui, &mut self.wind_from_deg);
+                dial::compass(ui, &mut self.inputs.wind_from_deg);
                 ui.add(
-                    egui::DragValue::new(&mut self.wind_from_deg)
+                    egui::DragValue::new(&mut self.inputs.wind_from_deg)
                         .range(0.0..=359.0)
                         .speed(1.0)
                         .fixed_decimals(0)
@@ -305,7 +357,7 @@ impl App {
                 );
             });
         });
-        self.controls.wind_heading_rad = heading_rad(self.wind_from_deg);
+        self.inputs.controls.wind_heading_rad = heading_rad(self.inputs.wind_from_deg);
 
         ui.separator();
         self.release(ui);
@@ -331,7 +383,7 @@ impl App {
 
     fn release(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(
-            &mut self.controls.auto_release,
+            &mut self.inputs.controls.auto_release,
             "Let go when there is enough lift",
         );
         let holding = self.stage.world.readout().phase == Phase::Heating;
@@ -339,7 +391,8 @@ impl App {
             .add_enabled(holding, egui::Button::new("Let go now"))
             .clicked()
         {
-            self.stage.world.release();
+            self.timeline.change(self.inputs, true);
+            self.playing = true;
         }
     }
 
@@ -388,9 +441,9 @@ impl App {
                 row("Balloon film", format!("{:.1} °C", r.film_k - 273.15));
                 row(
                     "Fullness",
-                    format!("{:.0} %", 100.0 * r.volume_m3 / r.full_volume_m3),
+                    format!("{:.0} %", 100.0 * r.warm_m3 / r.full_volume_m3),
                 );
-                row("Volume", format!("{:.1} m³", r.volume_m3));
+                row("Warm air", format!("{:.1} m³", r.warm_m3));
                 row("Box height", format!("{:.1} m", r.box_height_m));
                 row("Climbing", format!("{:.1} m/s", r.climb_m_s));
             });
@@ -458,21 +511,29 @@ impl App {
     /// Title and explanation of what is happening now.
     fn story(&self, r: &Readout) -> (&'static str, String) {
         match r.phase {
+            Phase::Filling if !self.stage.world.fan_runs(&self.inputs.controls) => (
+                "1. Filling",
+                "Ray holds the open end into the wind. It blows hard enough to fill the balloon without a fan.".to_owned(),
+            ),
             Phase::Filling => (
                 "1. Filling",
-                "A fan blows air in through the hoop at the open end. Any wind helps.".to_owned(),
+                "Ray holds the open end up to a fan, which blows air in through the hoop. Any wind helps.".to_owned(),
             ),
             Phase::Standing => (
                 "2. Standing it up",
-                "The hoop is set down. The bottom stays open, but warm air rises, so it stays in."
+                "The bottom stays open, but warm air rises, so it stays in. Ray holds the balloon by a loop of cord."
                     .to_owned(),
             ),
             Phase::Heating => {
                 let now = r.air_inside_k - self.stage.world.params().air_temperature_k;
-                let coming = self.stage.world.warmth_coming(&self.controls);
-                let text = match self.needed_now_k {
+                let coming = self.stage.world.warmth_coming(&self.inputs.controls);
+                let needed = self.needed_now_k.map(|_| self.stage.world.warmth_needed_now());
+                let text = match needed {
+                    _ if self.stage.world.box_carried() => {
+                        "The balloon stands by itself. Ray walks it upwind, to have room to go along with it at the launch.".to_owned()
+                    }
                     _ if r.lift_kg > r.weight_kg => {
-                        "The balloon pulls on its line hard enough to carry the box. It is let go once it can lift a little more.".to_owned()
+                        "The balloon pulls on the cord hard enough to carry the box. It is let go once it can lift a little more.".to_owned()
                     }
                     Some(needed) if coming < needed => format!(
                         "The air inside is {now:.0} °C warmer than outside. It needs {needed:.0} °C to fly, but this sun and wind will only give about {:.0} °C.",
@@ -487,11 +548,11 @@ impl App {
             }
             Phase::Released if r.box_height_m < 0.2 && r.lift_kg < r.weight_kg => (
                 "4. Let go",
-                "There is not enough lift, so the box stays on the grass.".to_owned(),
+                "There is not enough lift, so the box stays on the ground.".to_owned(),
             ),
             Phase::Released => (
                 "4. Launch!",
-                "Warm air is lighter than cold air, so the balloon floats up.".to_owned(),
+                "The balloon picks up the box. Ray walks along, then drops one end of the cord, and it runs out.".to_owned(),
             ),
             Phase::Finished => (
                 "Launch complete",
@@ -504,8 +565,18 @@ impl App {
 
     fn field(&mut self, ui: &mut egui::Ui) {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::drag());
+        // Along the bottom, like a video player's.
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 12.0, rect.bottom() - 50.0),
+            egui::pos2(rect.right() - 12.0, rect.bottom() - 12.0),
+        );
         let camera = &mut self.stage.camera;
-        let drag = response.drag_delta();
+        let from = ui.input(|i| i.pointer.press_origin());
+        let drag = if from.is_some_and(|p| bar.contains(p)) {
+            egui::Vec2::ZERO // that is for the timeline
+        } else {
+            response.drag_delta()
+        };
         camera.yaw_rad -= f64::from(drag.x) * 0.006;
         camera.pitch_rad = (camera.pitch_rad + f64::from(drag.y) * 0.005).clamp(-0.6, 1.45);
         if response.hovered() {
@@ -519,7 +590,7 @@ impl App {
         let size =
             [rect.width(), rect.height()].map(|v| (v * pixels).round().clamp(1.0, limit) as u32);
         let view = self.stage.draw(
-            &self.controls,
+            &self.inputs.controls,
             &mut self.scene.lock().expect("drawing failed earlier").shapes,
         );
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
@@ -557,6 +628,14 @@ impl App {
                     });
                     ui.label(RichText::new(text).color(Color32::from_gray(230)));
                 });
+        });
+
+        ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
+            egui::Frame::new()
+                .fill(Color32::from_black_alpha(150))
+                .corner_radius(6)
+                .inner_margin(8)
+                .show(ui, |ui| self.timeline(ui));
         });
     }
 }

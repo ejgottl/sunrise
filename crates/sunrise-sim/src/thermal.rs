@@ -98,6 +98,8 @@ pub struct Surroundings {
     pub sunlit_area_m2: f64,
     /// Volume as a fraction of the full balloon's. An empty one lies on the grass and hides it.
     pub fullness: f64,
+    /// Part of the film that touches the warm air inside. The rest hangs around cool air.
+    pub warm_part: f64,
     /// Speed of the air relative to the balloon.
     pub air_speed_m_s: f64,
 }
@@ -153,7 +155,7 @@ impl Heat {
                 * STEFAN_BOLTZMANN_W_M2_K4
                 * film_area_m2
                 * (self.film_k.powi(4) - surroundings_t4),
-            film_to_gas: h_in * film_area_m2 * (self.film_k - self.gas_k),
+            film_to_gas: h_in * film_area_m2 * s.warm_part * (self.film_k - self.gas_k),
         }
     }
 
@@ -209,6 +211,7 @@ mod tests {
             sunlight_w_m2,
             sunlit_area_m2: area_m2 / 4.0,
             fullness: 1.0,
+            warm_part: 1.0,
             air_speed_m_s,
         };
         let mut flows = Flows::default();

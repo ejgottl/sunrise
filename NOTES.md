@@ -45,6 +45,21 @@ Added by the builder later the same day, after seeing the simulator:
 - Gusts can blow it back down meanwhile, so the person often has to run along with it.
   The simulator has no gusts, and Eric does not want them yet.
 
+Added after seeing version 0.1.0 and sending a phone video of a launch:
+
+- It flies without being completely full. A big lump of air sits at the top, and the sides near
+  the bottom droop.
+- Nobody pumps air in by hand, only the fan or the wind does.
+- The person holds the balloon by a double loop of paracord through the joint where the hoop's
+  lines meet, and never lets go of it during inflation. The line to the box is made to break at a
+  low force, in case an aircraft hits it, so it must not hold the balloon. To launch, the person
+  drops one end and the cord runs out.
+- The climb is roughly 1 m/s.
+- The fan stands at the mouth of the hoop. The balloon is lined up with the wind first, and the fan
+  is moved if needed. Above 2 m/s of wind it needs no fan.
+- The balloon is kept on the tarp only while it is filled. Once it stands, it is walked "to an
+  appropriate distance upwind", and then walked along during the launch.
+
 Seen in his launch photos and in a
 [360° video of a launch](https://www.youtube.com/watch?v=yMwqHu4X98M):
 
@@ -53,8 +68,9 @@ Seen in his launch photos and in a
 - **The mouth is never tied.** It stays open, held round by the hoop.
 - Below it hang three cords, a small white tracker, an orange parachute, and a
   light blue cooler with the instruments. The 360° camera hangs beside the cooler.
-- The film is still wrinkled at lift-off, so it is not full. The simulator starts
-  at 90 %.
+- The film is still wrinkled at lift-off, so it is not full. Folds run down to the hoop.
+- The box already hangs in the air while the person still holds both ends of the cord, which
+  reaches from their hands to just below the hoop.
 - It is launched from a field or a paved yard. Indoors the balloons are filled
   with a box fan.
 
@@ -69,10 +85,9 @@ to be 1.6 m tall, so everything here could be 15 % off:
 | Climb over the first few seconds | 1.0 to 1.25 m/s |
 | Sun above the horizon | 27° |
 
-The simulated balloon gets going more slowly: about 0.3 m/s after 20 s, 0.6 m/s
-after a minute, and 0.9 m/s at 80 m. With 200 g of spare lift, as the builder describes, 175 kg of air and
-balloon cannot speed up faster than that. So the real one had more lift when it left, or was
-already rising on its line.
+The simulated balloon climbs at 0.7 m/s after half a minute and 0.9 m/s at 80 m in calm air. Drag
+sets this: 200 g of spare lift gives about 0.5 m/s, and 1 m/s takes about 700 g. The builder
+lets go at "at least" 200 g, so it lets go at 400 g here. It gains the rest as it warms further.
 
 ## Decisions
 
@@ -110,7 +125,13 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
 - `wasm-opt`, if the 3.9 MB web page is too big.
 - `wasm-bindgen-futures`, to replace about 30 lines in
   `crates/sunrise-app/src/web.rs`. Already in the build through `eframe`.
-- Start less full, once the builder says how full it is.
+- Gusts, with Ray running along. Not wanted for now.
+- A VR view of the field through WebXR, which the builder asked about. It has to be drawn once per
+  eye, fast enough for a headset, and the controls need a version that works there. Trigger: knowing
+  which headset it is for.
+- Watching one launch together on several screens. Sending the settings and the changes to the
+  controls is enough, since the same ones give the same launch. Needs a small server.
+- Break the line to the box when it is pulled too hard.
 - Lower air pressure for high places. Air at 1,600 m is about 17 % thinner, which
   means 17 % less lift.
 - Match the sun's height to the date and place of a launch.
@@ -124,8 +145,18 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
   own temperature.
 - A fan blows air in through the hoop, which is held up to it. The fan counts as a little
   extra pressure at the mouth, 1 Pa, and any wind into the mouth adds to it. Filling ends at
-  90 %, or when the balloon pushes back as hard as the fan blows. The hoop is then set down.
-  The box stays put until the balloon could lift 200 g more. "Let go now" overrides that.
+  60 %, or when the balloon pushes back as hard as the fan blows. The hoop is then set down.
+  Above 2 m/s of wind the fan stays off.
+- The person in the picture is called Ray. He holds the balloon by a cord, and the box lies on the
+  ground with its line slack.
+- If the wind turns, Ray walks round the tarp with the hoop, cord and box, so that the balloon stays
+  over it. He holds the cord short, 1.6 m, until the balloon lifts 1.4 times its own weight.
+- Then he lets out the cord to 3 m. In any wind he also picks up the box and walks 10 m upwind, as
+  long as the film hangs well clear of the grass. In strong wind it may never do so, and then the
+  launch is from the tarp. Once
+  the balloon can lift 400 g more than everything weighs, the cord is let out, the box is picked
+  up, and the cord runs out. In the model the cord stops pulling as soon as it is let out. "Let
+  go now" does the same at any time.
 - Film lets part of the light through. What passes the near side can still warm the far side.
   The same number sets how see-through it looks.
 - The tape's weight is on the five seams, and the rest of the envelope's is spread evenly.
@@ -133,7 +164,18 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
 - The mouth stays open. The pressure there is the same inside and outside, so warm
   air pushes the film out above the mouth and lets it sag below. Air passes through
   the hoop as through any sharp-edged opening, driven by the pressure left over and
-  by wind blowing in. The air that comes in is mixed with the rest at once.
+  by wind blowing in. Air that
+  comes in after filling stays below the warm air, at the outside temperature. It carries nothing
+  and does not push on the film, so the warm air makes a lump and the film below hangs slack.
+- Only film around warm air gives it heat.
+- The folds are drawn by the shader. Their depth follows from how slack the cloth is, but they
+  are not part of the cloth, whose points are too far apart.
+- Ray steps back from film lower than 2 m, and holds the cord meanwhile. He walks along under the
+  rising balloon until the cord has run out. His body takes no part in the physics, which only knows
+  where the cord is held. After the launch the cord pulls on nothing.
+- The timeline keeps a copy of everything each 5 s, and the changes to the controls. Going back
+  takes the nearest copy, and the same steps then give the same launch. Changing something after
+  going back forgets what came later.
 - The hoop is a rigid ring with its own weight. Three cords join it to the line.
 - Heat formulas come from EarthSHAB, the solar balloon model Eric's friend uses
   (<https://github.com/tkschuler/EarthSHAB>). One difference: cooling by wind
@@ -145,8 +187,8 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
   It is included as inertia.
 - Wind is steady and slower near the ground.
 
-Left out: turbulence, warm and cold air passing each other in a tilted mouth, cooler
-air collecting at the bottom, extra scattered light under clouds, the balloon's shadow on
+Left out: turbulence, warm and cold air mixing inside or passing each other in a tilted mouth,
+extra scattered light under clouds, the balloon's shadow on
 the grass below it, humidity, film touching
 itself, and changes with altitude. The launch ends at 80 m.
 
@@ -155,24 +197,25 @@ itself, and changes with altitude. The launch ends at 80 m.
 Doubling the motion steps changes the height after release by 2.3 % and the climb speed by
 0.3 %.
 
-In ten launches, 4 and 5.8 m across and in winds of 0 to 5 m/s, the film stretched by at most
-6 % while the hoop was picked up, and 4 % after that.
+In twelve launches, 4 and 5.8 m across and in winds of 0 to 5 m/s, the film stretched by at most
+6 % while the hoop was picked up, and 3 % after that.
 
-The balloon picks up speed more slowly than the one in the video, see above. The time
-until lift-off was compared with one thing the builder said, about 15 minutes with sunny skies
-and no wind:
+The time until lift-off was compared with what the builder said, about 15 minutes with sunny skies
+and no wind, and not standing up under heavy cloud:
 
-| Direct sunlight, no wind | Lift-off | With film that passes 45 % instead of 55 % |
+| Direct sunlight, no wind | Lift-off | |
 |---|---|---|
-| 1000 W/m² | 8:52 | 6:17 |
-| 800 W/m² | 12:52 | 8:15 |
-| 300 W/m² | stays down, 4 °C warmer | |
-| 200 W/m² | stays down, 2 °C warmer | |
+| 1000 W/m² | 12:04 | |
+| 800 W/m² | not in 20 minutes | 17 °C warmer, 0.2 kg short |
+| 400 W/m² | no | stands, 10 °C warmer |
+| 300 W/m² | no | only just stands, 8 °C warmer |
+| 200 W/m² | no | never stands, 5 °C warmer |
 
-Standing up takes about 5 °C. So it stands from roughly 350 W/m² of direct sun, a brighter sky
-than the builder's "right on the edge" suggests, while the 15 minutes ask for film that absorbs
-even less. 55 % is a compromise between the two. Part of the 15 minutes may be work that the
-simulator leaves out.
+The 30 % of light that passes the film, and the 60 % it is filled to, were chosen to fit this. So
+the agreement does not prove the model. At 60 % full, with 1000 W/m² and no wind, lift-off came
+after 9:23 with 20 %, 10:26 with 25 % and 12:04 with 30 %, and not within 15 minutes with 38 %.
+Filled to only 50 %, the balloon has to get about 22 °C warmer, and did not lift off within 13
+minutes even with 20 %. Part of the 15 minutes may also be work that the simulator leaves out.
 
 ## Compared with EarthSHAB
 
@@ -210,7 +253,7 @@ sunrise now has both.
   sea level it adds about 15 %, but 18 km up it leaves only about a quarter of the heat flow.
   Possibly a mistake there. sunrise counts density once.
 - **Wind on the ground.** EarthSHAB has none. In sunrise, raising it from 1 to 5 m/s
-  delays lift-off by 40 s at the starting settings.
+  delays lift-off by a minute at the starting settings.
 
 ## Assumed values
 
@@ -221,23 +264,30 @@ All in `Params::assumed_launch()` in `crates/sunrise-sim/src/params.rs`.
 | Diameter | 5.8 m | The builder |
 | Payload with box | 2 kg | The builder |
 | Hoop | 1.22 m across, 50 g | The builder. Both scale with the balloon |
-| Lets go at | 200 g of spare lift | The builder |
+| Lets go at | 400 g of spare lift | The builder: at least 200 g, and a climb of about 1 m/s |
+| Launch cord | 1.6 m over the tarp, 3 m while it waits, a 6.5 m loop at most | Guess, and the video |
+| Walks the balloon upwind | 10 m | Guess. The builder: "an appropriate distance" |
 | Film | 17.7 g/m² | The builder's 2 kg without the hoop and tape, spread evenly |
 | Tape | 2.4 g per metre of seam | Guess: common package tape |
 | Cord down to the box | 6 m | The video |
-| Light passing one layer of film | 55 % | Chosen to fit the 15 minutes and the cloudy day, see below |
+| Light passing one layer of film | 30 % | Chosen to fit the 15 minutes and the cloudy day, see "Accuracy" |
 | Light bouncing off it | 10 % | Guess |
 | Grass reflects | 20 % of sunlight | EarthSHAB |
 | Fan | 1 Pa over the hoop | Guess: a box fan moving about 0.5 m³/s |
-| Filled to | 90 % | Guess |
+| Filled to | 60 % | Chosen to fit as well. The builder: "without being completely spherically inflated" |
 | Air outside | 15 °C, at sea level | Guess |
 | Sun | 45° high, south-southeast | Guess |
 
-With these, 1000 W/m² of sun and a 1 m/s wind, it lifts off after 9:24,
-with the air inside 11 °C warmer than outside.
+With these, 1000 W/m² of sun and a 1 m/s wind, it lifts off after 13:11,
+with the air inside 18 °C warmer than outside.
 
 ## Open questions
 
+- Does the air really warm this fast? Here it is 10 °C warmer after three and a half minutes. Of
+  version 0.2.0, which filled further, the builder said that the balloon looks fuller than its
+  lift suggests, and that the air heats up pretty quickly.
+- How full is the balloon when the fan is switched off?
+- How far upwind is the balloon walked before the launch?
 - Do the 15 minutes start when the fan is switched on, or when the balloon is full? How much
   of it is the balloon warming, and how much is getting ready?
 - How see-through is the film? Measuring the light behind one layer with a phone's light meter

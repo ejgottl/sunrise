@@ -1,5 +1,5 @@
 //! Prints a whole launch as a table:
-//! `cargo run --release -p sunrise-sim --example launch_log -- [wind m/s] [sunlight W/m2] [diameter m] [payload kg] [stop after s]`
+//! `cargo run --release -p sunrise-sim --example launch_log -- [wind m/s] [sunlight W/m2] [diameter m] [payload kg] [stop after s] [light passed by the film] [spare lift kg]`
 
 use sunrise_sim::{Controls, Params, Phase, World};
 
@@ -23,6 +23,9 @@ fn main() {
             2 => params.diameter_m = v,
             3 => params.payload_mass_kg = v,
             4 => stop_after_s = v,
+            5 => params.film_light_passed = v,
+            6 => params.release_spare_kg = v,
+            7 => params.cold_fill_fraction = v,
             _ => panic!("too many arguments"),
         }
     }
@@ -56,7 +59,7 @@ fn main() {
                 format!("{:?}", r.phase),
                 r.air_inside_k - world.params().air_temperature_k,
                 r.film_k - world.params().air_temperature_k,
-                100.0 * r.volume_m3 / r.full_volume_m3,
+                100.0 * r.warm_m3 / r.full_volume_m3,
                 1e3 * r.lift_kg,
                 1e3 * r.weight_kg,
                 r.box_height_m,

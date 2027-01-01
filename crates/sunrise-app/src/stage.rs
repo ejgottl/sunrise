@@ -6,8 +6,19 @@ use glam::{DVec3, Vec3};
 use sunrise_sim::envelope::{RINGS, SEGMENTS, point};
 use sunrise_sim::{Controls, FRAME_DT_S, Params, Phase, World, world::wind_at};
 
+/// Longest loop the person can let out. In the 360-degree launch video, it reaches from the hands to
+/// the hoop while the box already hangs in the air.
+const CORD_LOOP_M: f64 = 6.5;
 /// Metres per second at which the person walks between jobs.
 const WALK_M_S: f64 = 1.3;
+/// And gets out of the balloon's way.
+const HURRY_M_S: f64 = 2.5;
+/// And keeps up with the balloon as it leaves, jogging if need be.
+const ESCORT_M_S: f64 = 3.0;
+/// How far upwind of the balloon, clear of the box below it.
+const ESCORT_BEHIND_M: f64 = 1.3;
+/// Film higher up than this passes over the person's head.
+const OVERHEAD_M: f64 = 2.0;
 /// The tarp is 30 feet square.
 const TARP_SIDE_M: f64 = 9.144;
 
@@ -32,12 +43,17 @@ impl Default for Camera {
     }
 }
 
+#[derive(Clone)]
 pub struct Stage {
     pub world: World,
     pub camera: Camera,
     focus: DVec3,
     feet: DVec3,
     facing: DVec3,
+    /// 0 with the fan at the hoop, 1 with it out of the way.
+    fan_aside: f64,
+    /// Angle of its blades.
+    fan_turned: f64,
 }
 
 impl Stage {
@@ -47,6 +63,8 @@ impl Stage {
             focus: DVec3::ZERO,
             feet: DVec3::ZERO,
             facing: DVec3::X,
+            fan_aside: f64::from(!world.fan_runs(controls)),
+            fan_turned: 0.0,
             world,
             camera,
         };
@@ -58,12 +76,29 @@ impl Stage {
     /// Advances everything by one simulation step.
     pub fn step(&mut self, controls: &Controls) {
         self.world.step(controls);
+        let fan_runs = self.world.fan_runs(controls);
+        let moved = FRAME_DT_S / 2.5;
+        self.fan_aside = (self.fan_aside + if fan_runs { -moved } else { moved }).clamp(0.0, 1.0);
+        if fan_runs {
+            self.fan_turned = (self.fan_turned + 47.0 * FRAME_DT_S) % std::f64::consts::TAU;
+        }
         let (spot, facing) = self.workplace();
+        let out = self.clear_of_film(self.feet, 0.35);
+        let backing = out != self.feet;
+        let (spot, speed) = if backing {
+            (out, HURRY_M_S)
+        } else if self.escorting() {
+            (spot, ESCORT_M_S)
+        } else {
+            (self.clear_of_film(spot, 0.45), WALK_M_S)
+        };
         let to_go = spot - self.feet;
-        let stride = WALK_M_S * FRAME_DT_S;
+        let stride = speed * FRAME_DT_S;
         if to_go.length() > stride {
             self.feet += to_go.normalize() * stride;
-            self.turn_to(if to_go.length() > 0.4 { to_go } else { facing });
+            // Backs away from the balloon facing it.
+            let walking = to_go.length() > 0.4 && !backing;
+            self.turn_to(if walking { to_go } else { facing });
         } else {
             self.feet = spot;
             self.turn_to(facing);
@@ -79,29 +114,80 @@ impl Stage {
             .normalize_or(DVec3::X);
     }
 
+    /// Whether the person still has hold of the launch cord. At first they let it out, and the balloon
+    /// picks up the box. Then they drop one end, and it runs out from under the hoop.
+    fn holds_cord(&self) -> bool {
+        let knot = self.world.tether_points()[0];
+        self.world.on_cord()
+            || self.world.readout().phase == Phase::Released
+                && (knot - self.cord_hand()).length() < 2.0 * CORD_LOOP_M
+    }
+
+    /// Whether the person is walking along under the rising balloon, cord in hand.
+    fn escorting(&self) -> bool {
+        !self.world.on_cord() && self.holds_cord()
+    }
+
+    /// The place itself, or if the film is there or too close, the nearest place outside it in the
+    /// direction away from the balloon's middle.
+    fn clear_of_film(&self, place: DVec3, gap_m: f64) -> DVec3 {
+        let flat = |p: DVec3| DVec3::new(p.x, p.y, 0.0);
+        let middle = flat(self.world.balloon_centre());
+        let away = (flat(place) - middle).normalize_or(self.world.upwind());
+        let across = DVec3::Z.cross(away);
+        let reach = self
+            .world
+            .film_points()
+            .iter()
+            .filter(|p| p.z < OVERHEAD_M && (**p - middle).dot(across).abs() < 0.45)
+            .map(|p| (*p - middle).dot(away))
+            .fold(f64::NEG_INFINITY, f64::max);
+        if (flat(place) - middle).length() < reach + gap_m {
+            middle + away * (reach + gap_m)
+        } else {
+            place
+        }
+    }
+
+    /// Where the person holds the cord. They never let go of it while the balloon is being filled.
+    fn cord_hand(&self) -> DVec3 {
+        if !self.world.on_cord() {
+            return self.feet + self.facing * 0.4 + DVec3::Z * 1.5;
+        }
+        let there = self.world.cord_hand();
+        let beside = self.feet + self.facing * 0.3 + self.world.upwind() * 0.25 + DVec3::Z * 1.1;
+        // Blends from one to the other while walking over.
+        let t = (((there - self.feet).truncate().length() - 0.45) / 0.5).clamp(0.0, 1.0);
+        there.lerp(beside, t * t * (3.0 - 2.0 * t))
+    }
+
     /// Where the person should stand, and which way to look.
     fn workplace(&self) -> (DVec3, DVec3) {
-        let upwind = self.world.upwind_at_start();
+        let upwind = self.world.upwind();
         let side = self.person_side();
         match self.world.readout().phase {
-            // Beside the open mouth, holding the hoop up to the fan.
+            // Just in front of the open mouth, holding the hoop up to the fan by its edge.
             Phase::Filling | Phase::Standing => {
-                let reach = 0.22 + self.world.params().hoop_radius_m();
-                (upwind * 0.15 + side * reach, -side - upwind * 0.25)
+                let edge = self.world.params().hoop_radius_m();
+                (
+                    self.world.mouth_place() + upwind * 0.45 + side * edge,
+                    -side * 0.4 - upwind,
+                )
+            }
+            _ if self.escorting() => {
+                let knot = self.world.tether_points()[0];
+                let under = DVec3::new(knot.x, knot.y, 0.0);
+                (under + upwind * ESCORT_BEHIND_M, -upwind)
+            }
+            // Stays where the cord ran out, and watches the balloon go.
+            Phase::Released | Phase::Finished => {
+                let look = self.world.balloon_centre() - self.feet;
+                (self.feet, DVec3::new(look.x, look.y, 0.0))
             }
             _ => {
-                let height = self.world.readout().box_height_m;
-                let start = -self.box_on_grass(upwind);
-                let spot = upwind * start + side * 0.62;
-                let look = self.world.balloon_centre() - spot;
-                (
-                    spot,
-                    if height > 0.3 {
-                        DVec3::new(look.x, look.y, 0.0)
-                    } else {
-                        -side - upwind * 0.4
-                    },
-                )
+                // Leaning back against the pull of the launch cord.
+                let hand = self.world.cord_hand();
+                (DVec3::new(hand.x, hand.y, 0.0) + upwind * 0.4, -upwind)
             }
         }
     }
@@ -109,21 +195,16 @@ impl Stage {
     /// The side of the balloon the person works on: across the wind, behind it for the camera's
     /// starting position when the wind is from the west.
     fn person_side(&self) -> DVec3 {
-        self.world.upwind_at_start().cross(DVec3::Z)
-    }
-
-    /// Distance downwind of the start at which the box was put down.
-    fn box_on_grass(&self, upwind: DVec3) -> f64 {
-        let p = self.world.params();
-        debug_assert!((upwind.length() - 1.0).abs() < 1e-9);
-        -(0.8 * p.tether_length_m + p.box_size_m)
+        self.world.upwind().cross(DVec3::Z)
     }
 
     fn wanted_focus(&self) -> DVec3 {
         let balloon = self.world.balloon_centre();
         let payload = self.world.box_centre();
         let on_ground = balloon.lerp(payload, 0.25);
-        DVec3::new(on_ground.x, on_ground.y, on_ground.z.max(0.9))
+        // Low enough to keep the person in view while they walk along.
+        let highest = if self.escorting() { 7.5 } else { f64::INFINITY };
+        DVec3::new(on_ground.x, on_ground.y, on_ground.z.clamp(0.9, highest))
     }
 
     fn hands(&self) -> [Option<DVec3>; 2] {
@@ -132,27 +213,29 @@ impl Stage {
             |fraction: f64| film[point(RINGS - 1, (fraction * SEGMENTS as f64) as usize) as usize];
         match self.world.readout().phase {
             Phase::Filling | Phase::Standing => {
+                let cord = Some(self.cord_hand());
                 if self.world.mouth_centre().z < 0.5 {
-                    return [None, None]; // too low to reach
+                    return [None, cord]; // the hoop is too low to reach
                 }
-                // The two edges of the opening nearest the person, one high and one low.
+                // The upper edge of the opening, on the person's side.
                 let side = self.person_side();
                 let near = if (rim(0.0) - rim(0.5)).dot(side) > 0.0 {
-                    [0.94, 0.12]
+                    0.12
                 } else {
-                    [0.56, 0.38]
+                    0.38
                 };
-                near.map(|f| Some(rim(f)))
+                [Some(rim(near)), cord]
             }
-            Phase::Heating => {
-                // Holding the tether where it is easy to reach.
-                let reachable = |p: &&DVec3| {
-                    (0.5..1.5).contains(&p.z) && (**p - self.feet).truncate().length() < 0.75
-                };
-                [
-                    self.world.tether_points().iter().rfind(reachable).copied(),
-                    None,
-                ]
+            _ if self.holds_cord() => {
+                // Both hands on the launch cord, once there.
+                let hand = self.cord_hand();
+                if self.world.box_carried() {
+                    let handle =
+                        self.world.box_centre() + DVec3::Z * (0.5 * self.world.params().box_size_m);
+                    return [Some(handle), Some(hand)];
+                }
+                let there = self.escorting() || hand.distance(self.world.cord_hand()) < 0.05;
+                [there.then_some(hand - DVec3::Z * 0.25), Some(hand)]
             }
             // Waving goodbye.
             _ => {
@@ -189,23 +272,20 @@ impl Stage {
         shapes.balloon(&self.world);
         shapes.hoop(&self.world);
         shapes.tether(&self.world);
+        let held = self.holds_cord().then_some(CORD_LOOP_M);
+        shapes.launch_cord(&self.world, self.feet, self.cord_hand(), held);
         shapes.payload(&self.world);
         let upwind = self.world.upwind_at_start();
-        // The empty balloon lies on the tarp, and the fan stands at its edge.
-        let tarp_centre = upwind * (1.6 - 0.5 * TARP_SIDE_M);
-        let tarp_half = upwind * (0.5 * TARP_SIDE_M);
+        let (tarp_centre, tarp_half) = (self.world.tarp_middle(), upwind * (0.5 * TARP_SIDE_M));
         shapes.tarp(tarp_centre, tarp_half);
-        // Off to one side, clear of the line to the box.
-        let fan = upwind * 1.15 - self.person_side() * 0.45;
-        let running = matches!(self.world.readout().phase, Phase::Filling);
-        let turned = if running {
-            47.0 * self.world.readout().time_s
-        } else {
-            0.0
-        };
-        shapes.fan(fan, -fan, (turned % std::f64::consts::TAU) as f32);
+        // Right at the hoop while it blows, and otherwise out of the way of the cord.
+        let t = self.fan_aside;
+        let aside = t * t * (3.0 - 2.0 * t);
+        let (ahead, beside) = (self.world.upwind(), self.person_side());
+        let fan = self.world.mouth_place() + ahead * (0.5 + 0.7 * aside) - beside * (1.5 * aside);
+        shapes.fan(fan, -ahead, self.fan_turned as f32);
         shapes.person(self.feet, self.facing, self.hands());
-        let sock = upwind * 3.2 + self.person_side() * 3.0;
+        let sock = upwind * 3.2 + upwind.cross(DVec3::Z) * 3.0;
         let time_s = self.world.readout().time_s;
         shapes.windsock(sock, controls, time_s);
 
@@ -233,5 +313,54 @@ impl Stage {
             tarp_centre: (tarp_centre - origin).as_vec3(),
             tarp_half: tarp_half.as_vec3(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Part of the time that film is where the person is, and how far film on the ground reaches
+    /// over the edge of the tarp. The wind turns round after 150 s, and the second part stops there.
+    fn touched(wind_speed_m_s: f64) -> (f64, f64) {
+        let mut controls = Controls {
+            wind_speed_m_s,
+            wind_heading_rad: 0.0,
+            sunlight_w_m2: 1000.0,
+            auto_release: true,
+        };
+        let mut stage = Stage::new(Params::assumed_launch(), &controls, Camera::default());
+        let (mut touching, steps) = (0, 220 * 60);
+        let mut over_edge_m = f64::NEG_INFINITY;
+        for step in 0..steps {
+            if step == 150 * 60 {
+                controls.wind_heading_rad = std::f64::consts::PI;
+            }
+            stage.step(&controls);
+            if step < 150 * 60 {
+                let middle = stage.world.tarp_middle();
+                let low = stage.world.film_points().iter().filter(|p| p.z < 0.15);
+                over_edge_m = low
+                    .map(|p| (*p - middle).truncate().abs().max_element() - 0.5 * TARP_SIDE_M)
+                    .fold(over_edge_m, f64::max);
+            }
+            touching += usize::from(stage.clear_of_film(stage.feet, 0.2) != stage.feet);
+        }
+        (touching as f64 / steps as f64, over_edge_m)
+    }
+
+    #[test]
+    fn the_person_keeps_out_of_the_balloon_and_the_balloon_on_the_tarp() {
+        std::thread::scope(|s| {
+            for wind in [0.0, 1.0, 4.0] {
+                s.spawn(move || {
+                    let (part, over_edge_m) = touched(wind);
+                    println!("wind {wind}: {over_edge_m:.2} m over the edge");
+                    assert!(over_edge_m < 0.35, "{over_edge_m} m off at {wind} m/s");
+                    println!("wind {wind}: {:.1} % of the time", 100.0 * part);
+                    assert!(part < 0.02, "{part} of the time at {wind} m/s");
+                });
+            }
+        });
     }
 }

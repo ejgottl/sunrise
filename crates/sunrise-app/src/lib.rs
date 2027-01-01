@@ -5,5 +5,6 @@ mod dial;
 pub mod renderer;
 pub mod shapes;
 pub mod stage;
+mod timeline;
 #[cfg(target_arch = "wasm32")]
 mod web;
