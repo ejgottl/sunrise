@@ -20,6 +20,8 @@
 use crate::envelope::{
     Envelope, POINTS, RINGS, SEGMENTS, area_vector, mouth_points, point, volume,
 };
+use crate::field::{self, Kind, Rod};
+use crate::forecast::{self, Forecast};
 use crate::params::{Controls, Params};
 use crate::shade::shadow_area;
 use crate::thermal::{Flows, GRAVITY_M_S2, Heat, Surroundings, air_density};
@@ -123,6 +125,9 @@ const KEPT: f64 = 0.955;
 const NATURAL_FILL: f64 = 0.955;
 /// Height at which the launch is over. The model has no weather or altitude effects.
 pub const FINISH_HEIGHT_M: f64 = 80.0;
+/// Anything this close counts as touching. The points of the film and the line are up to twice as far
+/// apart, so nothing thin gets through between them.
+pub(crate) const TOUCHES_M: f64 = 0.3;
 /// No sunlight warms the air inside by more than this.
 const MOST_WARMTH_K: f64 = 100.0;
 /// How long there must be enough lift before the launch walk starts.
@@ -153,8 +158,15 @@ pub enum Phase {
     Launching,
     /// Box let go.
     Released,
-    /// Past the finish height. Nothing moves any more.
+    /// Past the finish height, or caught in something. Nothing moves any more.
     Finished,
+}
+
+/// Where the balloon, its line or the box touched something.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    pub kind: Kind,
+    pub place: DVec3,
 }
 
 /// What a person watching with instruments would write down.
@@ -254,20 +266,68 @@ pub struct World {
     stalled_s: f64,
     air_in_kg: f64,
     air_out_kg: f64,
+    /// Shared between copies, like the envelope. Empty for an open field.
+    obstacles: Arc<[Rod]>,
+    hit: Option<Hit>,
 }
 
 /// The walk with the wind, once there is enough lift.
 #[derive(Clone, Copy, Default)]
-struct LaunchWalk {
+pub(crate) struct LaunchWalk {
     /// Below the hand that holds the cord, on the ground.
-    spot: DVec3,
-    velocity: DVec3,
+    pub spot: DVec3,
+    pub velocity: DVec3,
     walked_s: f64,
     overhead_s: f64,
     /// Whether the cord is being let out.
-    lets_out: bool,
+    pub lets_out: bool,
     let_out_s: f64,
     carries_box_s: f64,
+}
+
+impl LaunchWalk {
+    /// Goes on for a moment. `wind` is the wind at the balloon, and `cord` goes from the hand to where the
+    /// hoop's lines meet. Stands still unless it `goes`.
+    pub fn step(&mut self, wind: DVec3, cord: DVec3, goes: bool, carries_box: bool, dt: f64) {
+        let overhead = cord.truncate().length() < OVERHEAD_LEAN * cord.z;
+        let count = |so_far: f64, goes_on: bool| if goes_on { so_far + dt } else { 0.0 };
+        let wanted = if goes {
+            wind + KEEP_UNDER_PER_S * DVec3::new(cord.x, cord.y, 0.0)
+        } else {
+            DVec3::ZERO
+        };
+        self.velocity +=
+            (wanted.clamp_length_max(JOG_M_S) - self.velocity).clamp_length_max(JOG_OFF_M_S2 * dt);
+        let next = self.spot + self.velocity * dt;
+        self.spot = field::walkable(next);
+        let at_edge = self.spot != next;
+        if at_edge {
+            self.velocity = DVec3::ZERO;
+        }
+        self.walked_s = count(self.walked_s, goes);
+        self.overhead_s = count(self.overhead_s, goes && overhead);
+        self.lets_out |=
+            self.overhead_s >= OVERHEAD_FOR_S || self.walked_s >= WALK_ALONG_AT_MOST_S || at_edge;
+        self.lets_out &= goes;
+        self.let_out_s = count(self.let_out_s, self.lets_out);
+        self.carries_box_s = count(self.carries_box_s, self.lets_out && carries_box);
+    }
+
+    /// Whether it is time to let go of the box.
+    pub fn over(&self) -> bool {
+        self.carries_box_s >= CARRIES_BOX_FOR_S || self.let_out_s >= LET_OUT_AT_MOST_S
+    }
+
+    /// The length of the launch cord a moment later.
+    pub fn cord_m(&self, now_m: f64, params: &Params, dt: f64) -> f64 {
+        let more_m = if self.lets_out {
+            params.tether_length_m
+        } else {
+            0.0
+        };
+        let most = LET_OUT_M_S * dt;
+        now_m + (params.launch_cord_m + more_m - now_m).clamp(-most, most)
+    }
 }
 
 fn smooth(x: f64) -> f64 {
@@ -280,6 +340,15 @@ pub fn wind_at(c: &Controls, height_m: f64) -> DVec3 {
     let z0 = GRASS_ROUGHNESS_M;
     let factor = (height_m.max(z0) / z0).ln() / (WIND_REFERENCE_HEIGHT_M / z0).ln();
     c.wind_speed_m_s * factor * DVec3::new(c.wind_heading_rad.cos(), c.wind_heading_rad.sin(), 0.0)
+}
+
+/// How far the balloon is walked upwind before the launch.
+fn room_for_launch_m(c: &Controls) -> f64 {
+    if c.wind_speed_m_s <= WALK_UP_TO_WIND_M_S {
+        ROOM_FOR_LAUNCH_S * c.wind_speed_m_s
+    } else {
+        0.0
+    }
 }
 
 impl World {
@@ -425,6 +494,12 @@ impl World {
             stalled_s: 0.0,
             air_in_kg: 0.0,
             air_out_kg: 0.0,
+            obstacles: if params.obstacles {
+                field::obstacles().into()
+            } else {
+                Arc::new([])
+            },
+            hit: None,
             envelope: Arc::new(envelope),
             params,
         };
@@ -650,12 +725,7 @@ impl World {
             let most = CORD_OUT_M_S * dt;
             self.cord_m += (wanted - self.cord_m).clamp(-most, most);
 
-            let room_m = if wind_m_s <= WALK_UP_TO_WIND_M_S {
-                ROOM_FOR_LAUNCH_S * wind_m_s
-            } else {
-                0.0
-            };
-            let left_m = room_m - self.walked_m;
+            let left_m = room_for_launch_m(controls) - self.walked_m;
             let to_go = left_m > 0.01;
             let ready = carries_itself && self.cord_m >= self.params.launch_cord_m - 1e-9;
             let clear_m = self.lowest_film_m();
@@ -691,35 +761,10 @@ impl World {
         self.carried = (self.carried + dt / PICK_UP_BOX_S).min(1.0);
         let goes = self.carried == 1.0 && self.lift_kg() > self.weight_kg();
         let cord = self.pos[TETHER_START] - self.cord_hand();
-        let overhead = cord.truncate().length() < OVERHEAD_LEAN * cord.z;
         let carries_box = self.box_pull_n > self.params.payload_mass_kg * GRAVITY_M_S2;
-        let count = |so_far: f64, goes_on: bool| if goes_on { so_far + dt } else { 0.0 };
-
         let wind = wind_at(controls, self.balloon_centre().z);
-        let wanted = if goes {
-            wind + KEEP_UNDER_PER_S * DVec3::new(cord.x, cord.y, 0.0)
-        } else {
-            DVec3::ZERO
-        };
-        let w = &mut self.launch;
-        w.velocity +=
-            (wanted.clamp_length_max(JOG_M_S) - w.velocity).clamp_length_max(JOG_OFF_M_S2 * dt);
-        w.spot += w.velocity * dt;
-        w.walked_s = count(w.walked_s, goes);
-        w.overhead_s = count(w.overhead_s, goes && overhead);
-        w.lets_out |= w.overhead_s >= OVERHEAD_FOR_S || w.walked_s >= WALK_ALONG_AT_MOST_S;
-        w.lets_out &= goes;
-        w.let_out_s = count(w.let_out_s, w.lets_out);
-        w.carries_box_s = count(w.carries_box_s, w.lets_out && carries_box);
-
-        let out_m = self.params.launch_cord_m
-            + if w.lets_out {
-                self.params.tether_length_m
-            } else {
-                0.0
-            };
-        let most = LET_OUT_M_S * dt;
-        self.cord_m += (out_m - self.cord_m).clamp(-most, most);
+        self.launch.step(wind, cord, goes, carries_box, dt);
+        self.cord_m = self.launch.cord_m(self.cord_m, &self.params, dt);
         self.place_box(DQuat::IDENTITY);
     }
 
@@ -796,7 +841,10 @@ impl World {
     /// How much warmer than outside the air inside would end up, in kelvin, if the sun and wind
     /// stayed as they are now.
     pub fn warmth_coming(&self, controls: &Controls) -> f64 {
-        let surroundings = self.surroundings(controls);
+        self.warmth_settled(self.surroundings(controls))
+    }
+
+    fn warmth_settled(&self, surroundings: Surroundings) -> f64 {
         // Once settled, no heat flows between film and air inside.
         let (mut lo, mut hi) = (-40.0, 150.0);
         for _ in 0..50 {
@@ -814,6 +862,89 @@ impl World {
             }
         }
         lo
+    }
+
+    /// Where the balloon will go if nothing changes. Before the launch, it is the launch that starts once there
+    /// is enough lift, or now if there is. `None` if this sun will not give enough, or after the end.
+    pub fn forecast(&self, controls: &Controls) -> Option<Forecast> {
+        let p = &self.params;
+        let needed_kg = self.weight_kg() + p.release_spare_kg;
+        let held = self.on_cord();
+        // How much it will hold, if it is still being filled.
+        let filling = matches!(self.phase, Phase::Filling | Phase::Standing);
+        let warm_kg = if filling {
+            let enough_m3 = KEPT * p.cold_fill_fraction * self.envelope.full_volume_m3;
+            self.gas_kg.max(enough_m3 * self.outside_density())
+        } else {
+            self.gas_kg
+        };
+        let coming_k = if filling {
+            // As it will be once it stands.
+            let radius_m = (0.75 * warm_kg / self.outside_density() / std::f64::consts::PI).cbrt();
+            self.warmth_settled(Surroundings {
+                sunlight_w_m2: controls.sunlight_w_m2,
+                sunlit_area_m2: std::f64::consts::PI * radius_m * radius_m,
+                fullness: p.cold_fill_fraction,
+                warm_part: 1.0,
+                air_speed_m_s: wind_at(controls, 0.5 * p.diameter_m).length(),
+            })
+        } else {
+            self.warmth_coming(controls)
+        };
+        let coming_kg = warm_kg * coming_k / p.air_temperature_k;
+        if self.phase == Phase::Finished || held && coming_kg.max(self.lift_kg()) < needed_kg {
+            return None;
+        }
+        let lift_kg = if held {
+            self.lift_kg().max(needed_kg)
+        } else {
+            self.lift_kg()
+        };
+        let warm_m3 = (warm_kg + lift_kg) / self.outside_density();
+        let velocity = self.vel[..POINTS].iter().sum::<DVec3>() / POINTS as f64;
+        let mut start = forecast::Start {
+            params: p,
+            controls,
+            obstacles: &self.obstacles,
+            balloon: self.balloon_centre(),
+            balloon_velocity: velocity,
+            box_at: self.box_centre(),
+            box_velocity: self.vel[BOX_START..].iter().sum::<DVec3>() / 8.0,
+            walk: None,
+            hand_height_m: CORD_HAND_HEIGHT_M,
+            cord_m: self.cord_m,
+            volume_m3: self.volume_m3.max(warm_m3),
+            warm_m3,
+            warm_kg,
+            lift_kg,
+            lift_coming_kg: coming_kg,
+            own_kg: self.weight_kg() - p.payload_mass_kg,
+            cords_m: Self::cords_drop_m(p),
+            line_m: Self::line_m(p),
+        };
+        if self.phase == Phase::Launching {
+            start.walk = Some(self.launch);
+        } else if held {
+            let upwind = -wind_at(controls, WIND_REFERENCE_HEIGHT_M).normalize_or(-self.upwind);
+            let stand = |start: &mut forecast::Start, walked_m: f64| {
+                let hand = self.tarp_middle()
+                    + upwind * (MOUTH_FROM_MIDDLE_M + CORD_HAND_UPWIND_M + walked_m);
+                let spot = DVec3::new(hand.x, hand.y, 0.0);
+                start.walk = Some(LaunchWalk {
+                    spot,
+                    ..LaunchWalk::default()
+                });
+                start.box_at = spot + DVec3::Z * (CARRIED_UP_M + 0.5 * p.box_size_m);
+                start.lean();
+            };
+            start.cord_m = p.launch_cord_m;
+            stand(&mut start, self.walked_m);
+            let room_m = room_for_launch_m(controls);
+            if room_m > self.walked_m && !start.too_low_to_walk() {
+                stand(&mut start, room_m);
+            }
+        }
+        Some(forecast::forecast(&start))
     }
 
     pub fn readout(&self) -> Readout {
@@ -918,6 +1049,35 @@ impl World {
             self.volume_m3
         );
         self.frames += 1;
+        self.hit = self.touched();
+        if self.hit.is_some() {
+            self.enter(Phase::Finished);
+        }
+    }
+
+    /// What the balloon got caught in, if anything.
+    pub fn hit(&self) -> Option<Hit> {
+        self.hit
+    }
+
+    /// Whether the film, the line or the box is in something. The launch cord can slip off.
+    fn touched(&self) -> Option<Hit> {
+        let middle = self.balloon_centre();
+        let reach_m = self
+            .pos
+            .iter()
+            .map(|p| p.distance(middle))
+            .fold(0.0, f64::max);
+        self.obstacles
+            .iter()
+            .filter(|rod| rod.distance_m(middle) < reach_m + TOUCHES_M)
+            .find_map(|rod| {
+                let place = self.pos.iter().find(|p| rod.distance_m(**p) < TOUCHES_M)?;
+                Some(Hit {
+                    kind: rod.kind,
+                    place: *place,
+                })
+            })
     }
 
     fn advance_phase(&mut self, controls: &Controls, dt: f64) {
@@ -950,8 +1110,7 @@ impl World {
                 }
             }
             Phase::Launching => {
-                let w = &self.launch;
-                if w.carries_box_s >= CARRIES_BOX_FOR_S || w.let_out_s >= LET_OUT_AT_MOST_S {
+                if self.launch.over() {
                     self.enter(Phase::Released);
                 }
             }
@@ -1725,6 +1884,94 @@ mod tests {
                 });
             }
         });
+    }
+
+    /// Almost warm enough, in full sun, with the wind blowing this way.
+    fn about_to_launch(
+        wind_speed_m_s: f64,
+        wind_heading_rad: f64,
+        obstacles: bool,
+    ) -> (World, Controls) {
+        let controls = Controls {
+            wind_speed_m_s,
+            wind_heading_rad,
+            sunlight_w_m2: 1000.0,
+            auto_release: true,
+        };
+        let params = Params {
+            obstacles,
+            ..Params::assumed_launch()
+        };
+        (ready(params, &controls, 14.0), controls)
+    }
+
+    #[test]
+    fn the_forecast_agrees_with_the_launch() {
+        std::thread::scope(|s| {
+            for wind in [1.0, 2.0, 3.0] {
+                s.spawn(move || {
+                    let (mut world, controls) = about_to_launch(wind, 0.0, false);
+                    let early = world.forecast(&controls).expect("warm enough");
+                    while world.phase != Phase::Released {
+                        world.step(&controls);
+                        assert!(world.time_s < 500.0, "no launch at {wind} m/s");
+                    }
+                    let late = world.forecast(&controls).expect("on its way");
+                    let from = world.box_centre().x;
+                    for up_m in [9.0, 30.0] {
+                        while world.box_centre().z < up_m {
+                            world.step(&controls);
+                        }
+                        let east = world.box_centre().x;
+                        // Before the launch it cannot tell how far the person will have to walk. At 2 m/s the
+                        // balloon can bounce on the cord as it is let go, and then it takes longer to climb.
+                        for (forecast, off_m) in [
+                            (&early, 10.0 + 0.25 * east),
+                            (&late, 5.0 + 0.2 * (east - from)),
+                        ] {
+                            let there = forecast.path.iter().find(|p| p.z >= up_m);
+                            let wanted = there.expect("the forecast gets that high").x;
+                            println!("wind {wind}, {up_m} m up: {wanted:.0} m, really {east:.0} m");
+                            assert!((wanted - east).abs() < off_m, "{wanted} m, not {east} m");
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_balloon_that_drifts_into_the_trees_is_caught_as_forecast() {
+        let (mut world, controls) = about_to_launch(2.0, 0.5 * std::f64::consts::PI, true);
+        while world.phase != Phase::Released {
+            world.step(&controls);
+        }
+        let expected = world.forecast(&controls).unwrap().hit.expect("too close");
+        while world.phase != Phase::Finished {
+            world.step(&controls);
+        }
+        let hit = world.hit().expect("caught");
+        assert_eq!((hit.kind, expected.kind), (Kind::Tree, Kind::Tree));
+        assert!(
+            hit.place.distance(expected.place) < 8.0,
+            "{hit:?}, {expected:?}"
+        );
+        assert!(world.forecast(&controls).is_none());
+        let before = world.box_centre();
+        world.step(&controls);
+        assert_eq!(world.box_centre(), before, "nothing moves any more");
+    }
+
+    #[test]
+    fn the_person_stays_on_the_field() {
+        let (mut world, controls) = about_to_launch(5.0, 0.0, false);
+        let mut furthest = DVec3::ZERO;
+        while world.on_cord() {
+            world.step(&controls);
+            furthest = furthest.max(world.cord_hand().abs());
+            assert!(world.time_s < 500.0, "never let go");
+        }
+        assert!(furthest.x <= field::WALK_HALF_M[0], "{furthest}");
     }
 
     #[test]

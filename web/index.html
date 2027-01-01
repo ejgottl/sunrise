@@ -21,13 +21,13 @@
     <p class="lead">A solar balloon is a big, light, dark bag of air. The sun warms the air inside until the whole thing floats away. Here you can watch a launch, change the weather, and see whether it still flies.</p>
     <p class="actions"><a class="button" href="/app/">Open the simulator</a> <a href="/app/" download="solar-balloon-launch.html">Download it to use offline</a></p>
   </div>
-  <img class="field" src="/images/launch.webp" width="2560" height="1440" alt="A simulated launch: a big grey balloon lifts a small blue box off a grassy field, with Ray, a person in a straw hat, holding its cord.">
+  <img class="field" src="/images/launch.webp" width="2560" height="1440" alt="A simulated launch: a big grey balloon lifts a small blue box off a soccer field, with Ray, a person in a straw hat, holding its cord. A dashed green line shows where the box will go, past the trees.">
 </header>
 
 <main>
   <section class="wrap">
     <h2>How a launch goes</h2>
-    <p class="intro">These pictures are from the simulator: a 5.8 m balloon carrying 2 kg of instruments, in full sun and a light breeze. Ray, in the straw hat, launches it.</p>
+    <p class="intro">These pictures are from the simulator: a 5.8 m balloon carrying 2 kg of instruments, in full sun and a light breeze. Ray, in the straw hat, launches it. The dashed line shows where the box is expected to go.</p>
     <ol class="steps">
       <li>
         <img src="/images/step-1.webp" width="880" height="660" loading="lazy" alt="On a tarp, Ray holds the hoop at the mouth of a half-filled grey balloon up to a fan, with a cord in the other hand.">
@@ -47,7 +47,7 @@
       <li>
         <img src="/images/step-4.webp" width="880" height="660" loading="lazy" alt="The balloon rises with an orange parachute and the blue box below it, while the cord still runs to Ray’s hand.">
         <h3><time>9:44</time> Launch it</h3>
-        <p>At 16 °C warmer the balloon can lift 300 g more than it has to. Ray walks with the wind, which takes the wind off the balloon, and it rises overhead. Ray lets the cord out, feels it pull on the box, and lets go.</p>
+        <p>At 16 °C warmer the balloon can lift 300 g more than it has to. Ray walks with the wind, which takes the wind off the balloon, and it rises overhead. Ray lets the cord out, feels it pull on the box, and lets go. If the dashed line is green, it will clear the trees and the power line.</p>
       </li>
     </ol>
   </section>
@@ -59,7 +59,8 @@
       <details><summary>Turn the sunlight down from 1000 to 800 W/m².</summary><p>It lifts off more than four minutes later. The closer the film gets to the warmest it can be, the slower it warms.</p></details>
       <details><summary>Turn off the wind.</summary><p>It hardly matters: it lifts off a few seconds sooner. The film stays warmer without wind, but the fan has to fill the balloon alone. Ray can launch it without walking anywhere.</p></details>
       <details><summary>Make it cloudy: 150 W/m².</summary><p>The balloon doesn’t even get warm enough to hold up its own film, so Ray is left holding the hoop.</p></details>
-      <details><summary>Raise the wind from 1 to 5 m/s.</summary><p>The balloon fills in half the time without a fan, and lifts off a minute sooner. But it is blown down to the grass, and Ray can’t run fast enough to bring it upright, so the box drags along the ground.</p></details>
+      <details><summary>Raise the wind from 1 to 5 m/s.</summary><p>The balloon fills in half the time without a fan, and lifts off a minute sooner. But it is blown down to the grass, and Ray can’t run fast enough to bring it upright, so the box drags along the ground into the goal or the trees at the end of the field.</p></details>
+      <details><summary>Raise the wind from 1 to 2 m/s, and watch the dashed line.</summary><p>It turns orange: the balloon might just clear the trees. But Ray has to jog a long way before the balloon is overhead, and by then the end of the field is too close. The box catches on the goal, or the balloon in the trees behind it.</p></details>
       <details><summary>Double the weight of the box, to 4 kg.</summary><p>It’s still on the ground after 20 minutes. The air has to get about 26 °C warmer than outside, not 16 °C.</p></details>
       <details><summary>Use a smaller balloon, 4 m across, with the same 2 kg.</summary><p>It’s still on the ground after 20 minutes. It holds only a third as much air, so it has far less lift.</p></details>
     </div>
@@ -68,7 +69,7 @@
   <section class="wrap">
     <h2>What’s behind it</h2>
     <p>The balloon is a sheet of simulated film that folds, fills and tugs on its cord. The air inside has a temperature and a weight, and can pass through the open hoop, so lift comes from the physics and isn’t scripted. The film is thin enough to see through, so it catches only part of the light. It is warmed by the sun, by the light of the sky and by light reflected off the grass. The heating follows <a href="https://github.com/tkschuler/EarthSHAB">EarthSHAB</a>, a model used to plan real solar balloon flights.</p>
-    <p><strong>Use it to learn, not to plan a flight.</strong> The size, weights and hoop come from balloons that schools have really launched. Their builder runs the fan for about five minutes, and launches after another five. In calm weather and full sun, so does the simulator. How full the balloon is, and how fast the fan fills it, were chosen to fit the real launches. The field is 1,600 m above sea level, where the air is thinner. It leaves out gusts and humidity, and it stops 80 m up.</p>
+    <p><strong>Use it to learn, not to plan a flight.</strong> The size, weights and hoop come from balloons that schools have really launched. Their builder runs the fan for about five minutes, and launches after another five. In calm weather and full sun, so does the simulator. How full the balloon is, and how fast the fan fills it, were chosen to fit the real launches. The field is 1,600 m above sea level, where the air is thinner. The trees and the power line are as tall as those around one of their fields, but where they stand is made up. The predicted path is a quick estimate, and can be tens of metres off before the launch. The simulator leaves out gusts and humidity, and it stops 80 m up.</p>
     <p>It needs a recent version of Chrome, Edge, Firefox or Safari. A computer works better than a phone.</p>
     <p class="actions"><a class="button" href="/app/">Open the simulator</a></p>
   </section>

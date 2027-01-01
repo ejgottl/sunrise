@@ -7,6 +7,8 @@
 //! The simulation has no randomness, so the same settings and inputs always give the same launch.
 
 pub mod envelope;
+pub mod field;
+pub mod forecast;
 pub mod params;
 pub mod shade;
 pub mod thermal;

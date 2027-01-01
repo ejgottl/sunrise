@@ -1,5 +1,6 @@
 //! Draws moments of a launch to PPM files, without a window:
 //! `cargo run --release -p sunrise-app --example snapshot -- <folder> <wind m/s> <seconds>...`
+//! Set `CAMERA=yaw,pitch,distance`, in degrees and metres, to look from elsewhere.
 
 use eframe::wgpu;
 use std::future::Future;
@@ -10,7 +11,7 @@ use sunrise_app::{
     shapes::Shapes,
     stage::{Camera, Stage},
 };
-use sunrise_sim::{Controls, Params};
+use sunrise_sim::{Controls, Params, Phase};
 
 const SIZE: [u32; 2] = [2560, 1440]; // a multiple of 256 bytes per row
 
@@ -45,7 +46,7 @@ fn main() {
     println!("drawing with {}", adapter.get_info().name);
     let (device, queue) =
         wait(adapter.request_device(&Default::default())).expect("no graphics device");
-    let mut renderer = Renderer::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
     let mut shapes = Shapes::default();
 
     let controls = Controls {
@@ -54,12 +55,28 @@ fn main() {
         sunlight_w_m2: 1000.0,
         auto_release: true,
     };
-    let mut stage = Stage::new(Params::assumed_launch(), &controls, Camera::default());
+    let mut camera = Camera::default();
+    if let Ok(text) = std::env::var("CAMERA") {
+        let n: Vec<f64> = text
+            .split(',')
+            .map(|a| a.parse().expect("CAMERA needs three numbers"))
+            .collect();
+        camera.yaw_rad = n[0].to_radians();
+        camera.pitch_rad = n[1].to_radians();
+        camera.distance_m = n[2];
+    }
+    let mut stage = Stage::new(Params::assumed_launch(), &controls, camera);
     for time in times {
-        while stage.world.readout().time_s < time {
+        // The clock stops at the end of the launch.
+        while stage.world.readout().time_s < time && stage.world.readout().phase != Phase::Finished
+        {
             stage.step(&controls);
         }
-        let view = stage.draw(&controls, &mut shapes);
+        let view = stage.draw(
+            &controls,
+            stage.world.forecast(&controls).as_ref(),
+            &mut shapes,
+        );
         let mut encoder = device.create_command_encoder(&Default::default());
         renderer.draw(&device, &queue, &mut encoder, SIZE, &view, &shapes);
         let row = SIZE[0] * 4;

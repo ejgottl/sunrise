@@ -4,7 +4,9 @@ use crate::renderer::View;
 use crate::shapes::Shapes;
 use glam::{DVec3, Vec3};
 use sunrise_sim::envelope::{RINGS, SEGMENTS, point};
-use sunrise_sim::{Controls, FRAME_DT_S, Params, Phase, World, world::wind_at};
+use sunrise_sim::{
+    Controls, FRAME_DT_S, Params, Phase, World, field, forecast::Forecast, world::wind_at,
+};
 
 /// Longest loop the person can let out, compared with the distance from the hoop to the box. From the
 /// builder, and long enough for the box to hang in the air before they drop one end.
@@ -201,7 +203,9 @@ impl Stage {
             _ if self.escorting() => {
                 let knot = self.world.tether_points()[0];
                 let under = DVec3::new(knot.x, knot.y, 0.0);
-                (under + upwind * ESCORT_BEHIND_M, -upwind)
+                let spot = under + upwind * ESCORT_BEHIND_M;
+                // Stops at the edge of the field, and lets the cord run out.
+                (field::walkable(spot), -upwind)
             }
             // Stays where the cord ran out, and watches the balloon go.
             Phase::Released | Phase::Finished => {
@@ -274,13 +278,14 @@ impl Stage {
                     + left * (0.42 + 0.14 * (6.0 * t).sin())
                     + DVec3::Z * 1.9
                     + self.facing * 0.1;
-                [None, (0.5..25.0).contains(&up).then_some(wave)]
+                let leaves = (0.5..25.0).contains(&up) && self.world.hit().is_none();
+                [None, leaves.then_some(wave)]
             }
         }
     }
 
     /// Fills `shapes` and returns how to look at them.
-    pub fn draw(&self, controls: &Controls, shapes: &mut Shapes) -> View {
+    pub fn draw(&self, controls: &Controls, path: Option<&Forecast>, shapes: &mut Shapes) -> View {
         let c = &self.camera;
         let away = DVec3::new(
             c.pitch_rad.cos() * c.yaw_rad.cos(),
@@ -318,6 +323,9 @@ impl Stage {
         let sock = upwind * 3.2 + upwind.cross(DVec3::Z) * 3.0;
         let time_s = self.world.readout().time_s;
         shapes.windsock(sock, controls, time_s);
+        if let Some(path) = path {
+            shapes.path(path, eye);
+        }
 
         // Cover everything near the balloon and, while it is low, the ground its shadow falls on.
         let height = self.world.balloon_centre().z;
@@ -342,6 +350,7 @@ impl Stage {
             film_passes: self.world.params().film_light_passed as f32,
             tarp_centre: (tarp_centre - origin).as_vec3(),
             tarp_half: tarp_half.as_vec3(),
+            obstacles: self.world.params().obstacles,
         }
     }
 }

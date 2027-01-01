@@ -4,6 +4,7 @@ use glam::{DVec3, Vec3, Vec4};
 use sunrise_sim::envelope::{RINGS, SEAMS, SEGMENTS, point, seam_points};
 use sunrise_sim::{
     Controls, World,
+    forecast::Forecast,
     world::{CORD_SEGMENTS, wind_at},
 };
 
@@ -33,6 +34,15 @@ const SOCK: Vec4 = Vec4::new(0.95, 0.30, 0.05, 0.0);
 const SOCK_WHITE: Vec4 = Vec4::new(0.92, 0.92, 0.92, 0.0);
 const POLE: Vec4 = Vec4::new(0.6, 0.6, 0.62, 0.3);
 
+/// Instead of a gloss: leaves, a wire that must stay visible from afar, and something that is not really
+/// there and needs no light.
+pub const LEAVES: f32 = -1.0;
+pub const WIRE: f32 = -2.0;
+const GLOWS: f32 = -3.0;
+const PATH_CLEAR: Vec4 = Vec4::new(0.10, 0.85, 0.25, GLOWS);
+const PATH_CLOSE: Vec4 = Vec4::new(1.0, 0.55, 0.02, GLOWS);
+const PATH_HITS: Vec4 = Vec4::new(1.0, 0.10, 0.04, GLOWS);
+
 /// Two inches.
 const TAPE_WIDTH_M: f32 = 0.0508;
 
@@ -42,6 +52,8 @@ pub struct Shapes {
     pub indices: Vec<u32>,
     /// Which of the indices are the balloon's film, which is see-through.
     pub film: std::ops::Range<u32>,
+    /// The indices from here on are the predicted path, which casts no shadow.
+    pub path_start: u32,
     pub origin: DVec3,
 }
 
@@ -74,6 +86,7 @@ impl Shapes {
     pub fn clear(&mut self, origin: DVec3) {
         self.vertices.clear();
         self.indices.clear();
+        self.path_start = u32::MAX;
         self.origin = origin;
     }
 
@@ -92,7 +105,7 @@ impl Shapes {
     }
 
     /// A tube along a path, with a radius at each point.
-    fn tube(&mut self, path: &[(Vec3, f32)], sides: u32, color: impl Fn(usize) -> Vec4) {
+    pub fn tube(&mut self, path: &[(Vec3, f32)], sides: u32, color: impl Fn(usize) -> Vec4) {
         let start = self.next();
         let mut across = Vec3::ZERO;
         for (i, &(p, radius)) in path.iter().enumerate() {
@@ -120,7 +133,7 @@ impl Shapes {
     }
 
     /// A rod with round ends.
-    fn capsule(&mut self, a: Vec3, b: Vec3, ra: f32, rb: f32, color: Vec4) {
+    pub fn capsule(&mut self, a: Vec3, b: Vec3, ra: f32, rb: f32, color: Vec4) {
         let along = (b - a).normalize_or(Vec3::Z);
         let mut path = Vec::new();
         for i in 0..5 {
@@ -132,6 +145,65 @@ impl Shapes {
             path.push((b + along * rb * t.sin(), (rb * t.cos()).max(1e-4)));
         }
         self.tube(&path, 12, |_| color);
+    }
+
+    /// An uneven ball.
+    pub fn lump(&mut self, middle: Vec3, radius: f32, seed: f32, color: Vec4) {
+        const AROUND: u32 = 10;
+        const DOWN: u32 = 7;
+        let start = self.next();
+        for i in 0..=DOWN {
+            let (sin, cos) = (std::f32::consts::PI * i as f32 / DOWN as f32).sin_cos();
+            for s in 0..AROUND {
+                let around = std::f32::consts::TAU * s as f32 / AROUND as f32;
+                let n = Vec3::new(sin * around.cos(), sin * around.sin(), cos);
+                let uneven =
+                    (3.0 * around + 5.0 * cos + seed).sin() * (4.0 * cos + 2.0 * seed).cos();
+                self.vertex(middle + n * radius * (1.0 + 0.13 * sin * uneven), n, color);
+            }
+        }
+        for i in 0..DOWN {
+            for s in 0..AROUND {
+                let [a, b] = [s, (s + 1) % AROUND].map(|s| start + i * AROUND + s);
+                self.indices
+                    .extend([a, a + AROUND, b, b, a + AROUND, b + AROUND]);
+            }
+        }
+    }
+
+    /// Dashes along where the box will go. Green if it stays clear of everything, orange if only just, and
+    /// otherwise red up to a ball where it gets caught. Comes last. `eye` is the camera.
+    pub fn path(&mut self, forecast: &Forecast, eye: DVec3) {
+        self.path_start = self.indices.len() as u32;
+        let color = if forecast.hit.is_some() {
+            PATH_HITS
+        } else if forecast.is_close() {
+            PATH_CLOSE
+        } else {
+            PATH_CLEAR
+        };
+        // Wide enough to see from any distance.
+        let wide = |p: DVec3, part: f64| (p.distance(eye) * part).max(0.035) as f32;
+        let (mut gone_m, mut dash) = (0.0, Vec::new());
+        for ends in forecast.path.windows(2) {
+            let pieces = (ends[0].distance(ends[1]) / 0.25).ceil().max(1.0) as usize;
+            for i in 0..pieces {
+                let p = ends[0].lerp(ends[1], i as f64 / pieces as f64);
+                if gone_m % 2.0 < 1.3 {
+                    dash.push((self.local(p), wide(p, 0.0022)));
+                } else if dash.len() > 1 {
+                    self.tube(&std::mem::take(&mut dash), 6, |_| color);
+                }
+                gone_m += ends[0].distance(ends[1]) / pieces as f64;
+            }
+        }
+        if dash.len() > 1 {
+            self.tube(&dash, 6, |_| color);
+        }
+        if let Some(hit) = &forecast.hit {
+            let (p, r) = (self.local(hit.place), wide(hit.place, 0.009));
+            self.capsule(p, p + Vec3::Z * 1e-3, r, r, color);
+        }
     }
 
     /// A block from its eight corners, numbered with one bit per axis.

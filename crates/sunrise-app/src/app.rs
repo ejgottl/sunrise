@@ -8,12 +8,16 @@ use crate::timeline::{Inputs, Timeline};
 use eframe::egui::{self, Color32, RichText};
 use eframe::{egui_wgpu, wgpu};
 use std::sync::{Arc, Mutex};
-use sunrise_sim::{Controls, FRAME_DT_S, Params, Phase, Readout, World, world::FINISH_HEIGHT_M};
+use sunrise_sim::{
+    Controls, FRAME_DT_S, Params, Phase, Readout, World, field::Kind, forecast::Forecast,
+    world::FINISH_HEIGHT_M,
+};
 
 /// Longest time to spend on physics per picture. Beyond this the launch runs slower than asked.
 const PHYSICS_BUDGET_S: f64 = 0.014;
 const MPH_PER_M_S: f64 = 2.236_936;
 const STORY_HEIGHT: f32 = 78.0;
+const TWO_LINES: f32 = 36.0;
 /// Below this width, the picture is shown without words or a timeline over it.
 const STORY_MIN_WIDTH: f32 = 240.0;
 /// Widest and highest picture to draw, in pixels. Larger screens get it enlarged.
@@ -37,6 +41,10 @@ pub struct App {
     scrubbing: bool,
     pace: Pace,
     show_controls: Option<bool>,
+    show_path: bool,
+    path: Option<Forecast>,
+    /// When and for what the path was worked out.
+    path_for: Option<(u64, Inputs, bool)>,
     scene: Arc<Mutex<Scene>>,
 }
 
@@ -179,6 +187,15 @@ fn blend(average: &mut f64, value: f64, share: f64) {
     }
 }
 
+fn name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Tree => "a tree",
+        Kind::LightPole => "a light pole",
+        Kind::Goal => "a goal",
+        Kind::PowerLine => "the power line",
+    }
+}
+
 fn describe_wind(m_s: f64) -> &'static str {
     match m_s {
         ..0.3 => "calm",
@@ -226,14 +243,18 @@ impl App {
             scrubbing: false,
             pace: Pace::default(),
             show_controls: None,
+            show_path: true,
+            path: None,
+            path_for: None,
             scene: Arc::new(Mutex::new(Scene {
-                renderer: Renderer::new(&gpu.device, gpu.target_format),
+                renderer: Renderer::new(&gpu.device, &gpu.queue, gpu.target_format),
                 shapes: Shapes::default(),
             })),
         }
     }
 
     fn restart(&mut self) {
+        self.path_for = None;
         let camera = self.stage.camera;
         self.stage = Stage::new(self.next.clone(), &self.inputs.controls, camera);
         self.timeline = Timeline::new(&self.stage, self.inputs);
@@ -393,7 +414,7 @@ impl App {
         self.measurements(ui);
 
         ui.separator();
-        egui::CollapsingHeader::new("Balloon and payload")
+        egui::CollapsingHeader::new("Balloon, payload and field")
             .default_open(false)
             .show(ui, |ui| self.settings(ui));
         egui::CollapsingHeader::new("View")
@@ -415,6 +436,7 @@ impl App {
     }
 
     fn release(&mut self, ui: &mut egui::Ui) {
+        self.predict();
         ui.checkbox(
             &mut self.inputs.controls.auto_release,
             "Launch when there is enough lift",
@@ -426,6 +448,59 @@ impl App {
         if ui.add_enabled(holding, egui::Button::new(text)).clicked() {
             self.timeline.change(self.inputs, true);
             self.playing = true;
+        }
+        ui.checkbox(&mut self.show_path, "Show the predicted path");
+        let text = self.prediction();
+        // Always room for two lines, so that what is below stays where it is.
+        ui.allocate_ui(egui::vec2(ui.available_width(), TWO_LINES), |ui| {
+            ui.set_min_height(TWO_LINES);
+            let color = match &self.path {
+                Some(path) if path.hit.is_some() => Color32::from_rgb(255, 120, 95),
+                Some(path) if path.is_close() => Color32::from_rgb(240, 175, 80),
+                Some(_) => Color32::from_rgb(110, 205, 130),
+                None => Color32::from_gray(160),
+            };
+            ui.label(RichText::new(text).color(color));
+        });
+    }
+
+    /// Works out the predicted path again a few times a second, and whenever something was changed.
+    fn predict(&mut self) {
+        const EVERY: u64 = 12;
+        let over = self.stage.world.readout().phase == Phase::Finished;
+        let for_now = (self.timeline.now() / EVERY, self.inputs, over);
+        if self.path_for != Some(for_now) {
+            self.path_for = Some(for_now);
+            self.path = self.stage.world.forecast(&self.inputs.controls);
+        }
+    }
+
+    /// What the predicted path comes to, in two lines at most.
+    fn prediction(&self) -> String {
+        let Some(path) = &self.path else {
+            return match self.stage.world.readout().phase {
+                Phase::Finished => "The launch is over.".to_owned(),
+                _ => "No launch is expected in this sunlight.".to_owned(),
+            };
+        };
+        let from = self.stage.world.box_centre();
+        match (path.hit, path.nearest) {
+            (Some(hit), _) => format!(
+                "Expected to hit {}, {:.0} m from here.",
+                name(hit.kind),
+                (hit.place - from).truncate().length()
+            ),
+            (None, Some((kind, gap_m))) if path.is_close() => format!(
+                "Might just clear everything: {:.0} m from {}.",
+                gap_m,
+                name(kind)
+            ),
+            (None, Some((kind, gap_m))) => format!(
+                "Expected to clear everything. Closest: {:.0} m from {}.",
+                gap_m,
+                name(kind)
+            ),
+            (None, None) => "An open field, with nothing to hit.".to_owned(),
         }
     }
 
@@ -485,6 +560,10 @@ impl App {
     fn settings(&mut self, ui: &mut egui::Ui) {
         ui.small("The starting size and weights are a real school balloon's.");
         let before = self.next.clone();
+        ui.checkbox(
+            &mut self.next.obstacles,
+            "Trees, light poles and a power line",
+        );
         ui.label("Balloon diameter");
         ui.add(
             egui::Slider::new(&mut self.next.diameter_m, 1.5..=8.0)
@@ -609,6 +688,15 @@ impl App {
                 "4. Launch!",
                 "The balloon picks up the box. Ray walks along, then drops one end of the cord, and it runs out.".to_owned(),
             ),
+            Phase::Finished if let Some(hit) = self.stage.world.hit() => {
+                let what = match hit.kind {
+                    Kind::PowerLine => "The balloon is caught in the power line. Keep well away, and call the power company. Press “Start again” for another try.",
+                    Kind::Tree => "The balloon is caught in a tree. More lift, less wind or more room would have helped. Press “Start again” for another try.",
+                    Kind::LightPole => "The balloon is caught on a light pole. More lift, less wind or more room would have helped. Press “Start again” for another try.",
+                    Kind::Goal => "The balloon is caught on a goal. More lift or less wind would have helped. Press “Start again” for another try.",
+                };
+                ("Caught!", what.to_owned())
+            }
             Phase::Finished => (
                 "Launch complete",
                 format!(
@@ -640,9 +728,11 @@ impl App {
             camera.distance_m = (camera.distance_m * zoom).clamp(2.0, 60.0);
         }
 
+        self.predict();
         let size = picture_size(rect.size() * ui.ctx().pixels_per_point());
         let view = self.stage.draw(
             &self.inputs.controls,
+            self.path.as_ref().filter(|_| self.show_path),
             &mut self.scene.lock().expect("drawing failed earlier").shapes,
         );
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(

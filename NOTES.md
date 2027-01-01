@@ -15,7 +15,8 @@ Only the launch, not the flight afterwards:
 3. The air expands and the balloon fills out.
 4. The balloon lifts off, carrying its box.
 
-The setting is an open, grassy field.
+The setting is a soccer field with trees around it and a power line further away. A setting
+turns them off, which leaves an open, grassy field.
 
 ## Controls
 
@@ -89,7 +90,7 @@ Answers after version 0.4.1:
 - The five gores are cut from 30 x 12 ft sheets, along a sine wave. That gives
   106 m² of film, as on a sphere 5.8 m across.
 
-Seen in his launch photos and in a
+Seen in the builder's launch photos and in a
 [360° video of a launch](https://www.youtube.com/watch?v=yMwqHu4X98M):
 
 - The film is clear, dusted with charcoal on a white tarp. It ends up grey and
@@ -163,7 +164,13 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
 - Break the line to the box when it is pulled too hard.
 - A control for the height of the field. It is fixed at 1,600 m, where the air is thinner and lifts
   about 17 % less than at sea level.
-- A field with obstacles, steering Ray, and the predicted path, as the builder described.
+- Steering Ray, and choosing where to launch from, as the builder described. Next.
+- The end of the flight, when the balloon is cut down. As the builder describes it, the main line between
+  the parachute and the envelope lets go. A second line, fixed to the very top of the envelope, then
+  catches it, so that it turns upside down and the air drains out. That line runs down inside the
+  envelope to the hoop, so that the envelope still comes down with the rest if its top rips off.
+  In the builder's video it goes from round to a crumpled bag in about five seconds. It needs a
+  scene of its own that starts high up, since the launch ends at 80 m. After the field.
 - A second person, who carries the box.
 - Match the sun's height to the date and place of a launch.
 - More light from the sky under clouds, which scatter more than clear air does.
@@ -208,8 +215,8 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
 - Only film around warm air gives it heat.
 - The folds are drawn by the shader. Their depth follows from how slack the cloth is, but they
   are not part of the cloth, whose points are too far apart.
-- Ray steps back from film lower than 2 m, and holds the cord meanwhile. He walks along under the
-  rising balloon until the cord has run out. His body takes no part in the physics, which only knows
+- Ray steps back from film lower than 2 m, and holds the cord meanwhile. Ray walks along under the
+  rising balloon until the cord has run out. Ray's body takes no part in the physics, which only knows
   where the cord is held. After the launch the cord pulls on nothing.
 - The timeline keeps a copy of everything each 5 s, and the changes to the controls. Going back
   takes the nearest copy, and the same steps then give the same launch. Changing something after
@@ -224,6 +231,14 @@ Accepted for publishing: Wrangler 4.176.2, run through `npx`, as in florule.
 - The 175 kg or so of air in and around the balloon is what makes it move slowly.
   It is included as inertia.
 - Wind is steady and slower near the ground.
+- Trees, light poles, goals and the power line are rods with round ends, in `field.rs`. The launch ends
+  as soon as the film, the line or the box comes within 0.3 m of one. The launch cord can touch them.
+  They do not change the wind, and their shade does not cool the balloon.
+- Ray stays on the field, and lets the cord out on reaching its edge.
+- The predicted path comes from a much simpler model in `forecast.rs`: one heavy lump of air with the
+  drag of a sphere, and a box on a line below it. Ray walks by the same rules in both. It takes about
+  0.2 ms, so it is worked out again five times a second. It starts from where everything is now. Before
+  the launch, it is for the launch that starts once there is enough lift.
 
 Left out: turbulence, warm and cold air mixing inside or passing each other in a tilted mouth,
 extra scattered light under clouds, the balloon's shadow on
@@ -236,6 +251,21 @@ Doubling the motion steps changes the height after release by 0.1 %, and the cli
 
 In eleven launches, 4 and 5.8 m across and in winds of 0 to 5 m/s, the film stretched by at most
 6 % while the hoop was picked up, and 3 % after that.
+
+The predicted path was compared with full launches, by how far from the middle of the field the box is
+when it is 9 m and 30 m up. Distances are in metres, downwind:
+
+| Wind | Really | Predicted while standing | Predicted when let go |
+|---|---|---|---|
+| 1 m/s | 3, 37 | 5, 40 | 3, 34 |
+| 2 m/s | 45, 124 | 59, 150 | 41, 122 |
+| 3 m/s | 112, 234 | 116, 265 | 114, 238 |
+| 4 m/s | 150, 317 | 158, 370 | 140, 313 |
+
+At 2 m/s it is a close thing whether the balloon gets over Ray's head, and that decides how far Ray walks.
+In one launch the balloon bounced on the cord as it was let go, and the box went 83 m before it was 9 m
+up, when the prediction had said 58 m, and 70 m as it was let go. So the path turns orange when it
+passes anything by less than 8 m.
 
 The time until lift-off was compared with what the builder said, about 15 minutes with sunny skies
 and no wind, and not standing up under heavy cloud:
@@ -331,6 +361,15 @@ All in `Params::assumed_launch()` in `crates/sunrise-sim/src/params.rs`.
 | Air outside | 15 °C, 835 hPa | Guess. The pressure is normal at 1,600 m, about as high as the builder's fields |
 | Sun | 45° high, south-southeast | Guess |
 
+The field is in `crates/sunrise-sim/src/field.rs`:
+
+| What | Value | From |
+|---|---|---|
+| Soccer field | 100 x 64 m, from west to east | Guess: a common size |
+| Trees | 6 to 9 m tall, about 10 m outside the lines | The builder: 20 to 30 feet, around the edge. The distance is a guess |
+| Power line | 30 m tall, 200 m to the east | The builder: 75 to 100 feet, up to 200 m away. The side is a guess |
+| Light poles | Four, 18 m tall, beside the long sides | Guess. The builder mentioned light poles |
+
 With these, 1000 W/m² of sun and a 1 m/s wind, it lifts off after 9:44,
 with the air inside 16 °C warmer than outside.
 
@@ -338,3 +377,6 @@ with the air inside 16 °C warmer than outside.
 
 - What does the whole envelope weigh on a scale, and how much of that is charcoal?
 - How full is the balloon when the fan is switched off?
+- How much open space does the builder want downwind, and what do they do when the balloon, still held,
+  heads for something?
+- Where are the light poles and the power line, and how tall are the poles?

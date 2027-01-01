@@ -1,10 +1,10 @@
 # sunrise
 
-**Launch a balloon with sunlight.** Version 0.5.0
+**Launch a balloon with sunlight.** Version 0.6.0
 
-![A big grey balloon lifts a small blue box off a grassy field, with a person in a straw hat beside it](web/images/preview.jpg)
+![A big grey balloon lifts a small blue box off a soccer field, with a person in a straw hat beside it](web/images/preview.jpg)
 
-A solar balloon is a big, light, dark bag of air. The sun warms the air inside until the whole thing floats away. sunrise simulates the launch in real time: a fan blows air in through a hoop, the film fills and warms, the balloon pulls on a cord in someone's hands, and it lifts off with its box of instruments. You can change the sunlight and the wind while it runs, go back to any earlier moment, and change the size and weight of the balloon before it starts.
+A solar balloon is a big, light, dark bag of air. The sun warms the air inside until the whole thing floats away. sunrise simulates the launch in real time: a fan blows air in through a hoop, the film fills and warms, the balloon pulls on a cord in someone's hands, and it lifts off with its box of instruments. You can change the sunlight and the wind while it runs, go back to any earlier moment, see where the balloon is expected to go, and change the size and weight of the balloon before it starts.
 
 **[Open it in your browser](https://sunrise.lumarestic.com/app/)** · **[See how a launch goes](https://sunrise.lumarestic.com)**
 
@@ -16,6 +16,12 @@ You need [Rust](https://rustup.rs). It has only been tested on Ubuntu.
 
 ```bash
 cargo run --release -p sunrise-app
+```
+
+Save pictures of a launch, at 60 and 585 seconds in a 1 m/s wind:
+
+```bash
+cargo run --release -p sunrise-app --example snapshot -- . 1 60 585
 ```
 
 Print a launch as a table instead (wind in m/s, sunlight in W/m², diameter in m, payload in kg):

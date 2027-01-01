@@ -3,6 +3,7 @@
 //! Drawing to a separate picture gives smooth edges and shadows that work the same in the native
 //! window, in WebGPU and in WebGL.
 
+use crate::scenery;
 use crate::shapes::{FLOATS_PER_VERTEX, Shapes};
 use eframe::wgpu;
 use glam::{
@@ -14,7 +15,9 @@ const PICTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SAMPLES: u32 = 4;
 const SHADOW_SIZE: u32 = 2048;
-const GLOBAL_FLOATS: usize = 3 * 16 + 5 * 4;
+/// Half the width of the square that the fixed things cast shadows in.
+const FIELD_SHADOW_HALF_M: f32 = 82.0;
+const GLOBAL_FLOATS: usize = 4 * 16 + 6 * 4;
 const BLADES: u32 = if cfg!(target_arch = "wasm32") {
     90_000
 } else {
@@ -43,6 +46,8 @@ pub struct View {
     /// from there to the middle of one side.
     pub tarp_centre: Vec3,
     pub tarp_half: Vec3,
+    /// Whether to draw the soccer field and what stands around it.
+    pub obstacles: bool,
 }
 
 impl View {
@@ -68,13 +73,23 @@ pub struct Renderer {
     solid: wgpu::RenderPipeline,
     /// The far and the near side of the see-through film.
     film: [wgpu::RenderPipeline; 2],
+    scenery: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
+    field_shadow: wgpu::RenderPipeline,
     copy: wgpu::RenderPipeline,
     copy_layout: wgpu::BindGroupLayout,
     copy_sampler: wgpu::Sampler,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_count: u32,
+    path_start: u32,
+    /// What stands still, in world coordinates.
+    field_vertices: wgpu::Buffer,
+    field_indices: wgpu::Buffer,
+    field_index_count: u32,
+    field_shadow_view: wgpu::TextureView,
+    /// Where the sun was when its shadows were drawn.
+    field_shadow_sun: Option<Vec3>,
     /// Which of the indices are film.
     film_indices: std::ops::Range<u32>,
     picture: Option<Picture>,
@@ -142,7 +157,24 @@ fn buffer(
 
 impl Renderer {
     /// `window_format` is the format of whatever [`Self::copy_to`] draws into.
-    pub fn new(device: &wgpu::Device, window_format: wgpu::TextureFormat) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        window_format: wgpu::TextureFormat,
+    ) -> Self {
+        let field = scenery::build();
+        let field_index_count = field.indices.len() as u32;
+        let vertices = to_bytes(field.vertices.iter().map(|v| v.to_ne_bytes()));
+        let indices = to_bytes(field.indices.iter().map(|v| v.to_ne_bytes()));
+        let [field_vertices, field_indices] = [
+            (&vertices, wgpu::BufferUsages::VERTEX),
+            (&indices, wgpu::BufferUsages::INDEX),
+        ]
+        .map(|(bytes, usage)| {
+            let gpu = buffer(device, "field", bytes.len(), usage);
+            queue.write_buffer(&gpu, 0, bytes);
+            gpu
+        });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene"),
             source: wgpu::ShaderSource::Wgsl(include_str!("scene.wgsl").into()),
@@ -187,6 +219,7 @@ impl Renderer {
                     fragment,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                 ),
+                entry(2, fragment, picture_type(wgpu::TextureSampleType::Depth)),
             ],
         );
         let copy_layout = layout(
@@ -219,15 +252,12 @@ impl Renderer {
                 resource: globals.as_entire_binding(),
             }],
         });
-        let shadow_map = texture(
-            device,
-            "shadow map",
-            [SHADOW_SIZE; 2],
-            1,
-            DEPTH_FORMAT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
-        let shadow_view = shadow_map.create_view(&Default::default());
+        let [shadow_view, field_shadow_view] = ["shadow map", "field shadow map"].map(|label| {
+            let usage =
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+            texture(device, label, [SHADOW_SIZE; 2], 1, DEPTH_FORMAT, usage)
+                .create_view(&Default::default())
+        });
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("shadow"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -246,6 +276,10 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&field_shadow_view),
                 },
             ],
         });
@@ -349,7 +383,28 @@ impl Renderer {
             })
         };
         let list = Topology::TriangleList;
+        let shadow = |label, vertex| {
+            pipeline(Kind {
+                label,
+                groups: &[Some(&globals_layout)],
+                vertex,
+                fragment: None,
+                solid: true,
+                topology: list,
+                depth: Some((true, Compare::Less)),
+                samples: 1,
+                see_through: None,
+            })
+        };
         Self {
+            scenery: scene(
+                "scenery",
+                "vs_scenery",
+                "fs_scenery",
+                true,
+                list,
+                (true, Compare::Less),
+            ),
             sky: scene(
                 "sky",
                 "vs_sky",
@@ -383,17 +438,8 @@ impl Renderer {
                 (true, Compare::Less),
             ),
             film: [film(wgpu::Face::Front), film(wgpu::Face::Back)],
-            shadow: pipeline(Kind {
-                label: "shadow",
-                groups: &[Some(&globals_layout)],
-                vertex: "vs_shadow",
-                fragment: None,
-                solid: true,
-                topology: list,
-                depth: Some((true, Compare::Less)),
-                samples: 1,
-                see_through: None,
-            }),
+            shadow: shadow("shadow", "vs_shadow"),
+            field_shadow: shadow("field shadow", "vs_field_shadow"),
             copy: pipeline(Kind {
                 label: "copy",
                 groups: &[Some(&copy_layout)],
@@ -413,6 +459,12 @@ impl Renderer {
             vertices: buffer(device, "vertices", 1 << 18, wgpu::BufferUsages::VERTEX),
             indices: buffer(device, "indices", 1 << 17, wgpu::BufferUsages::INDEX),
             index_count: 0,
+            path_start: 0,
+            field_vertices,
+            field_indices,
+            field_index_count,
+            field_shadow_view,
+            field_shadow_sun: None,
             film_indices: 0..0,
             picture: None,
             globals,
@@ -496,6 +548,7 @@ impl Renderer {
         }
         self.index_count = shapes.indices.len() as u32;
         self.film_indices = shapes.film.clone();
+        self.path_start = shapes.path_start.min(self.index_count);
     }
 
     /// Draws the scene into the picture.
@@ -521,18 +574,22 @@ impl Renderer {
         let view_proj = projection::perspective(fov_y, aspect, 0.05, 6000.0)
             * camera_view::look_at_mat4(view.eye, view.look_at, view.up());
         let r = view.shadow_radius;
-        let sun_eye = view.shadow_centre + view.towards_sun * 2.0 * r;
         let sun_up = if view.towards_sun.z > 0.99 {
             Vec3::Y
         } else {
             Vec3::Z
         };
-        let sun_view_proj = projection::orthographic(-r, r, -r, r, 0.0, 4.0 * r)
-            * camera_view::look_at_mat4(sun_eye, view.shadow_centre, sun_up);
+        let from_sun = |centre: Vec3, r: f32| {
+            let eye = centre + view.towards_sun * 2.0 * r;
+            projection::orthographic(-r, r, -r, r, 0.0, 4.0 * r)
+                * camera_view::look_at_mat4(eye, centre, sun_up)
+        };
+        let sun_view_proj = from_sun(view.shadow_centre, r);
         let mut g: Vec<f32> = Vec::with_capacity(GLOBAL_FLOATS);
         g.extend(view_proj.to_cols_array());
         g.extend(view_proj.inverse().to_cols_array());
         g.extend(sun_view_proj.to_cols_array());
+        g.extend(from_sun(Vec3::ZERO, FIELD_SHADOW_HALF_M).to_cols_array());
         g.extend(view.eye.extend(view.film_passes).to_array());
         g.extend(view.towards_sun.extend(view.brightness).to_array());
         g.extend([
@@ -545,6 +602,12 @@ impl Renderer {
         g.extend([o.x as f32, o.y as f32, 0.0, (-o.z - GRASS_DEPTH_M) as f32]);
         let (tarp, half) = (view.tarp_centre, view.tarp_half);
         g.extend([tarp.x, tarp.y, half.x, half.y]);
+        g.extend([
+            o.z as f32,
+            f32::from(u8::from(view.obstacles)),
+            2.0 * FIELD_SHADOW_HALF_M / SHADOW_SIZE as f32,
+            0.0,
+        ]);
         assert_eq!(g.len(), GLOBAL_FLOATS);
         queue.write_buffer(
             &self.globals,
@@ -570,7 +633,19 @@ impl Renderer {
             });
             pass.set_pipeline(&self.shadow);
             pass.set_bind_group(0, &self.globals_group, &[]);
-            self.draw_shapes(&mut pass, 0..self.index_count);
+            self.draw_shapes(&mut pass, 0..self.path_start);
+        }
+        // These never move, so once is enough.
+        if view.obstacles && self.field_shadow_sun != Some(view.towards_sun) {
+            self.field_shadow_sun = Some(view.towards_sun);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("field shadow"),
+                depth_stencil_attachment: depth(&self.field_shadow_view, wgpu::StoreOp::Store),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.field_shadow);
+            pass.set_bind_group(0, &self.globals_group, &[]);
+            self.draw_field(&mut pass);
         }
         let picture = self.picture.as_ref().expect("made above");
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -594,6 +669,10 @@ impl Renderer {
         pass.set_pipeline(&self.solid);
         self.draw_shapes(&mut pass, 0..self.film_indices.start);
         self.draw_shapes(&mut pass, self.film_indices.end..self.index_count);
+        if view.obstacles {
+            pass.set_pipeline(&self.scenery);
+            self.draw_field(&mut pass);
+        }
         pass.set_pipeline(&self.blades);
         pass.draw(0..5, 0..BLADES);
         pass.set_pipeline(&self.ground);
@@ -602,6 +681,12 @@ impl Renderer {
             pass.set_pipeline(side);
             self.draw_shapes(&mut pass, self.film_indices.clone());
         }
+    }
+
+    fn draw_field(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_vertex_buffer(0, self.field_vertices.slice(..));
+        pass.set_index_buffer(self.field_indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..self.field_index_count, 0, 0..1);
     }
 
     fn draw_shapes(&self, pass: &mut wgpu::RenderPass<'_>, indices: std::ops::Range<u32>) {

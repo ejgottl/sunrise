@@ -3,6 +3,7 @@
 pub mod app;
 mod dial;
 pub mod renderer;
+pub mod scenery;
 pub mod shapes;
 pub mod stage;
 mod timeline;
