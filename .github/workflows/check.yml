@@ -24,6 +24,7 @@ jobs:
             ~/.cargo/registry
             target
           key: native-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: native-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-
       - run: scripts/check-all.sh native
   web:
     runs-on: ubuntu-latest
@@ -40,6 +41,7 @@ jobs:
             ~/.cargo/bin/wasm-bindgen*
             target
           key: web-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: web-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-
       - name: Install wasm-bindgen at the version in Cargo.lock
         run: |
           version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print }' Cargo.lock)
