@@ -8,3 +8,5 @@
 .DS_Store
 /dist.sha256
 /.wrangler/
+__pycache__/
+*.py[cod]
