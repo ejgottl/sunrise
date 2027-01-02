@@ -45,7 +45,7 @@ cargo run --release -p sunrise-app -- --wind 3 --payload 4
 To keep it, with an entry and an icon in your applications menu, run this. It is made for Linux desktops, on Wayland or X11, and installs only for you, without `sudo`:
 
 ```bash
-scripts/install_linux.sh
+scripts/install-linux.sh
 ```
 
 With `--uninstall` it removes everything again. Once installed, `~/.local/bin/sunrise --help` lists the options.
@@ -109,7 +109,7 @@ scripts/check-all.sh
 | What | Where it ends up | To use it elsewhere |
 |---|---|---|
 | Desktop app | `target/release/sunrise`, after `cargo build --release -p sunrise-app` | Copy this one file. It needs no others, but it only runs on the kind of system it was built on, and not on a much older one. |
-| Its menu entry and icon | `packaging/sunrise.desktop` and `web/icon.svg` | `scripts/install_linux.sh --help` shows where they go. The icon has to be called `sunrise.svg` there. In the entry, put the whole path of the program after `Exec=`. |
+| Its menu entry and icon | `packaging/sunrise.desktop` and `web/icon.svg` | `scripts/install-linux.sh --help` shows where they go. The icon has to be called `sunrise.svg` there. In the entry, put the whole path of the program after `Exec=`. |
 | Simulator as a web page | `dist/app/index.html` | Copy this one file, and double-click it to start. It works offline, and on any web server. |
 | Whole site, with the landing page | `dist/` | Copy everything in it to the top folder of a web server. The landing page doesn't work by double-clicking. `_headers` is only for Cloudflare. |
 

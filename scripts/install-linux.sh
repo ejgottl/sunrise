@@ -15,7 +15,7 @@ icon="$data/icons/hicolor/scalable/apps/sunrise.svg"
 
 usage() {
     cat <<END
-usage: scripts/install_linux.sh [--uninstall]
+usage: scripts/install-linux.sh [--uninstall]
 
 Builds sunrise, and installs these three files:
   $program

@@ -188,7 +188,7 @@ Both are small, and were left as they are in 0.10.0.
   students are, how long a lesson is, and which mistakes beginners really make.
 - Ask the builder how much of the envelope's weight is charcoal. It hardly matters: the total is measured, and
   the split only changes how much heat the film holds, which is a few percent of what the air inside holds.
-- Install scripts for other systems, next to `scripts/install_linux.sh`, such as macOS or Windows. The license
+- Install scripts for other systems, next to `scripts/install-linux.sh`, such as macOS or Windows. The license
   notices of the packages in the desktop app have to go with it before it is offered as a download.
 - `wasm-opt`, if the 4.2 MB web page is too big.
 - `wasm-bindgen-futures`, to replace about 30 lines in
