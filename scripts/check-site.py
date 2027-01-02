@@ -8,6 +8,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 DIST = Path(__file__).resolve().parent.parent / "dist"
@@ -26,21 +27,27 @@ def fetch(url):
         return 0, {}, str(e).encode()
 
 
+def check_one(site, policy, item):
+    name, wanted = item
+    path = "no-such-page" if name == "404.html" else re.sub(r"(^|/)index\.html$", r"\1", name)
+    status, headers, body = fetch(f"{site}/{path}")
+    if status != wanted:
+        return f"/{path}: status {status}, expected {wanted}"
+    if body != (DIST / name).read_bytes():
+        return f"/{path}: differs from dist/{name}"
+    if name.endswith(".html") and headers.get("Content-Security-Policy") != policy:
+        return f"/{path}: wrong or missing security policy"
+    return None
+
+
 def problems(site):
     policy = re.search(r"Content-Security-Policy: (.*)", (DIST / "_headers").read_text())[1].strip()
     pages = {p.relative_to(DIST).as_posix(): 200 for p in DIST.rglob("*") if p.is_file()}
     del pages["_headers"]  # read by Cloudflare, not served
     pages["404.html"] = 404
-    found = []
-    for name, wanted in sorted(pages.items()):
-        path = "no-such-page" if name == "404.html" else re.sub(r"(^|/)index\.html$", r"\1", name)
-        status, headers, body = fetch(f"{site}/{path}")
-        if status != wanted:
-            found.append(f"/{path}: status {status}, expected {wanted}")
-        elif body != (DIST / name).read_bytes():
-            found.append(f"/{path}: differs from dist/{name}")
-        elif name.endswith(".html") and headers.get("Content-Security-Policy") != policy:
-            found.append(f"/{path}: wrong or missing security policy")
+    items = sorted(pages.items())
+    with ThreadPoolExecutor(8) as pool:
+        found = [f for f in pool.map(lambda it: check_one(site, policy, it), items) if f]
     return found, len(pages)
 
 
