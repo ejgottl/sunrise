@@ -1,6 +1,11 @@
-# AGENTS.md: sunrise
+# AGENTS.md — sunrise
 
 A simulator of solar balloon launches, in Rust, for the desktop and the web. Read [NOTES.md](NOTES.md) before changing the model, and [PUBLISHING.md](PUBLISHING.md) before publishing.
+
+## Structure
+
+- `crates/sunrise-sim`: physics and flight simulation library (kept separate from UI).
+- `crates/sunrise-app` and `web/`: desktop and web front ends.
 
 ## Licenses
 
@@ -15,6 +20,7 @@ sunrise is `MIT OR Apache-2.0`, and everything in it has to fit that.
 
 The number is in `Cargo.toml`, and the window and the site take it from there. `README.md` repeats it, and the build checks that they agree. Raise it before publishing something users would notice: the last part for fixes, the middle part for anything new.
 
-## Checks
+## Checks & Releases
 
-Run `scripts/check-all.sh` before every commit.
+- Run `scripts/check-all.sh` before every commit.
+- Ask before committing, pushing, tagging, or publishing.
