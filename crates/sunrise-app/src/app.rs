@@ -490,8 +490,15 @@ impl App {
             // The full address, so that it also works in the window and in a downloaded copy.
             let about = RichText::new("About this simulator").small();
             ui.hyperlink_to(about, env!("CARGO_PKG_HOMEPAGE"));
-            let github = RichText::new("GitHub").small();
-            ui.hyperlink_to(github, "https://github.com/ejgottl");
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.weak(RichText::new("Made by ").small());
+            ui.hyperlink_to(
+                RichText::new("Eric Gottlieb").small(),
+                "https://github.com/ejgottl",
+            );
+            ui.weak(RichText::new(" with AI models").small());
         });
         ui.add_space(8.0);
     }
